@@ -1,32 +1,39 @@
-"""Celo-native Human Narrative Verification & Data-UBI engine (separated from Monad).
+"""HumanSignal on Celo — Red-Team hardened Pay-on-Query engine.
 
-Addresses the core audit requirements for Celo's Agents Open for Business hackathon:
-1. Primary-source verifiability (no subjective opinions): every narrative audit must anchor
-   both the public claim URL and a distinct primary source URL plus an objective contrast.
-2. Cross-validation by unique humans (anti-Sybil): endorsements are keyed by Self ZK
-   `humanNullifier` so the same human cannot self-endorse from a second wallet.
-3. Transparent operator consent: the human operator explicitly confirms consent and signs
-   their own execution; only anonymized traces + CIDs are stored (zero personal data).
-4. Real demand via x402 + Self Agent ID: buyer agents pay in USDt on Celo Mainnet to read
-   verified human-audited narratives; revenue feeds an insolvency-proof Data-UBI pool
-   converted USDt -> wARS (Ripio) via Textile FX with ERC-8021 tag `celo_22457cbb8899`.
+Core guarantees:
+1. Structured epistemic types: `direct_observation`, `source_contrast`, or `hypothesis`.
+2. Privacy-preserving IPFS schema: raw `humanNullifier` is NEVER stored in IPFS JSON;
+   only a rotating salted `epochCommitment` is published, plus a PII/location leak check.
+3. Multi-layer audit without a "Ministry of Truth":
+   - Signals start in `PENDING` (non-monetizable).
+   - Independent Self-verified human corroboration promotes to `ELIGIBLE`.
+   - Adversarial challenge with counter-source moves to `CHALLENGED` (ineligible for payout).
+4. Pay-on-Query via x402 (USDt) + Self Agent ID:
+   - Only signals actually selected/cited in a paid x402 query earn royalties.
+   - Unused or challenged signals cost $0 (no write-to-earn, no flat dilution).
+   - Royalties accumulate per humanNullifier for batch Textile FX (USDt -> wARS 18 dec)
+     and pull-claim in `HumanSignalEscrow.sol`.
 """
 
+import hashlib
 import json
 import os
+import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from web3 import Web3
 
-from .pinning import gateway_url, pin_trace
+from .pinning import gateway_url, pin_json_document
 
 CELO_MAINNET_CHAIN_ID = 42220
+CELO_RPC_URL = os.environ.get("CELO_RPC_URL", "https://forno.celo.org")
 CELO_AGENT_WALLET = os.environ.get(
     "CELO_AGENT_WALLET", "0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554"
 )
@@ -39,18 +46,29 @@ CELO_WARS = "0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D"
 TEXTILE_LIMIT_ORDER_REACTOR = "0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3"
 X402_PRICE_USDT = float(os.environ.get("CELO_X402_PRICE_USDT", "0.25"))
 MIN_ENDORSEMENTS = int(os.environ.get("CELO_MIN_ENDORSEMENTS", "1"))
+CELO_VERIFY_ONCHAIN = os.environ.get("CELO_VERIFY_ONCHAIN", "false").lower() == "true"
+EPOCH_SALT = os.environ.get("HUMANSIGNAL_EPOCH_SALT", "humansignal-celo-epoch-salt-v1")
 ERC8021_MARKER = "8021" * 8
+TRANSFER_TOPIC = Web3.keccak(text="Transfer(address,address,uint256)").hex()
+
+SELF_REGISTRY_ABI = [
+    {"name": "ownerOf", "type": "function", "stateMutability": "view", "inputs": [{"name": "agentId", "type": "uint256"}], "outputs": [{"type": "address"}]},
+    {"name": "hasHumanProof", "type": "function", "stateMutability": "view", "inputs": [{"name": "agentId", "type": "uint256"}], "outputs": [{"type": "bool"}]},
+    {"name": "isProofFresh", "type": "function", "stateMutability": "view", "inputs": [{"name": "agentId", "type": "uint256"}], "outputs": [{"type": "bool"}]},
+    {"name": "getHumanNullifier", "type": "function", "stateMutability": "view", "inputs": [{"name": "agentId", "type": "uint256"}], "outputs": [{"type": "uint256"}]},
+]
 
 ROOT = Path(__file__).resolve().parents[1]
 NARRATIVE_STATE_FILE = Path(
-    os.environ.get("CELO_NARRATIVE_STATE_FILE", ROOT / "celo-narratives-state.json")
+    os.environ.get("CELO_NARRATIVE_STATE_FILE", ROOT / "celo-signals-state.json")
 )
 
-router = APIRouter(prefix="/celo", tags=["celo-narrative-ubi"])
+router = APIRouter(prefix="/celo", tags=["celo-humansignal"])
 
-# In-memory + JSON-persisted state for the separated Celo narrative ledger.
+# In-memory + JSON-persisted state for HumanSignal Pay-on-Query ledger.
 narratives: dict[str, dict] = {}
 used_x402_payments: set[str] = set()
+claimable_usdt_by_nullifier: dict[str, float] = {}
 dividend_pool = {
     "totalRevenueUsdt": 0.0,
     "distributedUsdt": 0.0,
@@ -68,12 +86,88 @@ def encode_erc8021(code: str) -> str:
     return f"0x{raw.hex()}{len(raw):02x}00{ERC8021_MARKER}"
 
 
+def current_epoch_id() -> str:
+    now = datetime.now(timezone.utc)
+    return f"{now.year}-W{now.isocalendar().week:02d}"
+
+
+def epoch_commitment(nullifier: str, epoch_id: str) -> str:
+    """Rotating per-epoch pseudonym for IPFS so raw humanNullifier is never exposed."""
+    digest = hashlib.sha256(f"{epoch_id}:{nullifier}:{EPOCH_SALT}".encode()).hexdigest()
+    return f"epc_{digest[:24]}"
+
+
+def detect_pii_warnings(text: str) -> list[str]:
+    """Lightweight privacy check to warn contributors before leaking personal data."""
+    warnings: list[str] = []
+    if re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text):
+        warnings.append("posible correo electrónico")
+    if re.search(r"\b(?:\+?54\s?9?\s?)?(?:11|\d{3,4})[\s-]?\d{3,4}[\s-]?\d{4}\b", text):
+        warnings.append("posible número de teléfono")
+    if re.search(r"\b\d{2}\.?\d{3}\.?\d{3}\b", text):
+        warnings.append("posible número de DNI")
+    return warnings
+
+
 def _valid_http_url(url: str) -> bool:
     try:
         parsed = urlparse(url.strip())
         return parsed.scheme in ("http", "https") and bool(parsed.netloc)
     except Exception:
         return False
+
+
+def _verify_self_agent_onchain(agent_id: int, expected_wallet: str | None = None) -> tuple[bool, str, str | None]:
+    """Verifies Self Agent ID on Celo Mainnet when CELO_VERIFY_ONCHAIN=true."""
+    if not CELO_VERIFY_ONCHAIN:
+        return True, "", None
+    try:
+        w3 = Web3(Web3.HTTPProvider(CELO_RPC_URL))
+        reg = w3.eth.contract(
+            address=Web3.to_checksum_address(CELO_SELF_REGISTRY),
+            abi=SELF_REGISTRY_ABI,
+        )
+        if expected_wallet:
+            owner = reg.functions.ownerOf(agent_id).call()
+            if owner.lower() != expected_wallet.lower():
+                return False, "wallet does not own Self Agent ID on Celo", None
+        if not reg.functions.hasHumanProof(agent_id).call():
+            return False, "Self Agent ID lacks human proof", None
+        if not reg.functions.isProofFresh(agent_id).call():
+            return False, "Self human proof expired", None
+        nullifier = str(reg.functions.getHumanNullifier(agent_id).call())
+        if nullifier == "0":
+            return False, "Self registry returned zero nullifier", None
+        return True, "", nullifier
+    except Exception as exc:
+        return False, f"on-chain Self verification failed: {exc}", None
+
+
+def _verify_usdt_x402_payment_onchain(tx_hash: str) -> tuple[bool, str]:
+    """Verifies an actual Celo Mainnet USDt Transfer to CELO_AGENT_WALLET when enabled."""
+    if not CELO_VERIFY_ONCHAIN:
+        return True, ""
+    if not tx_hash.startswith("0x") or len(tx_hash) != 66:
+        return False, "X-Payment must be a valid 0x transaction hash on Celo Mainnet"
+    try:
+        w3 = Web3(Web3.HTTPProvider(CELO_RPC_URL))
+        receipt = w3.eth.get_transaction_receipt(tx_hash)
+        if not receipt or receipt.status != 1:
+            return False, "Celo payment transaction not confirmed or failed"
+        min_atomic = int(round(X402_PRICE_USDT * 1_000_000))
+        target_wallet = CELO_AGENT_WALLET.lower()
+        for log in receipt.logs:
+            if log.address.lower() != CELO_USDT.lower():
+                continue
+            if not log.topics or log.topics[0].hex().lower() != TRANSFER_TOPIC.lower():
+                continue
+            to_addr = "0x" + log.topics[2].hex()[-40:]
+            amount = int(log.data.hex(), 16)
+            if to_addr.lower() == target_wallet and amount >= min_atomic:
+                return True, ""
+        return False, "no qualifying USDt Transfer to agent wallet found in tx receipt"
+    except Exception as exc:
+        return False, f"on-chain USDt verification failed: {exc}"
 
 
 def _save_narrative_state() -> None:
@@ -83,6 +177,7 @@ def _save_narrative_state() -> None:
                 {
                     "narratives": narratives,
                     "usedX402Payments": sorted(used_x402_payments),
+                    "claimableUsdtByNullifier": claimable_usdt_by_nullifier,
                     "dividendPool": dividend_pool,
                 },
                 indent=2,
@@ -99,6 +194,7 @@ def _load_narrative_state() -> None:
         return
     narratives.update(data.get("narratives") or {})
     used_x402_payments.update(data.get("usedX402Payments") or [])
+    claimable_usdt_by_nullifier.update(data.get("claimableUsdtByNullifier") or {})
     pool = data.get("dividendPool") or {}
     dividend_pool["totalRevenueUsdt"] = float(pool.get("totalRevenueUsdt", 0.0))
     dividend_pool["distributedUsdt"] = float(pool.get("distributedUsdt", 0.0))
@@ -108,29 +204,35 @@ def _load_narrative_state() -> None:
 _load_narrative_state()
 
 
-def _active_verified_nullifiers() -> set[str]:
-    active: set[str] = set()
-    for item in narratives.values():
-        if item["status"] == "verified":
-            active.add(str(item["authorNullifier"]))
-            for n in item["endorserNullifiers"]:
-                active.add(str(n))
-    return active
+def _eligible_signals(topic: str | None = None, region: str | None = None) -> list[dict]:
+    items = []
+    for n in narratives.values():
+        if n["status"] not in ("ELIGIBLE", "MONETIZED"):
+            continue
+        if topic and topic.lower() not in n["topic"].lower() and topic.lower() not in n["claimSummary"].lower():
+            continue
+        if region and region.lower() not in n["region"].lower():
+            continue
+        items.append(n)
+    return items
 
 
-class NarrativeAuditSubmission(BaseModel):
+class SignalSubmission(BaseModel):
     user: str
     agentId: int
     humanNullifier: str
     consentConfirmed: bool
+    signalType: Literal["direct_observation", "source_contrast", "hypothesis"] = "source_contrast"
+    topic: str = "general"
+    region: str = "AR"
     claimSummary: str
     claimUrl: str
     primarySourceUrl: str
     omissionOrContrast: str
-    verdictType: Literal["contradiction", "omission", "corroborated"]
+    verdictType: Literal["contradiction", "omission", "corroborated"] = "omission"
 
 
-class NarrativeEndorsement(BaseModel):
+class SignalEndorsement(BaseModel):
     user: str
     agentId: int
     humanNullifier: str
@@ -138,17 +240,24 @@ class NarrativeEndorsement(BaseModel):
     verificationNote: str
 
 
+class SignalChallenge(BaseModel):
+    user: str
+    agentId: int
+    humanNullifier: str
+    consentConfirmed: bool
+    counterSourceUrl: str
+    reason: str
+
+
 @router.get("/status")
 def celo_status():
-    verified_count = sum(1 for n in narratives.values() if n["status"] == "verified")
-    active_humans = len(_active_verified_nullifiers())
-    distributable = round(
-        dividend_pool["totalRevenueUsdt"] - dividend_pool["distributedUsdt"], 6
-    )
+    eligible_count = sum(1 for n in narratives.values() if n["status"] in ("ELIGIBLE", "MONETIZED"))
+    challenged_count = sum(1 for n in narratives.values() if n["status"] == "CHALLENGED")
     return {
-        "project": "HumanSignal — Traceable Human Narrative Signal & Data-UBI on Celo",
+        "project": "HumanSignal — Pay-on-Query Human Signal & wARS Royalties on Celo",
         "network": "celo",
         "chainId": CELO_MAINNET_CHAIN_ID,
+        "verifyOnchain": CELO_VERIFY_ONCHAIN,
         "agentWallet": CELO_AGENT_WALLET,
         "attributionTag": CELO_ATTRIBUTION_TAG,
         "erc8021Suffix": encode_erc8021(CELO_ATTRIBUTION_TAG),
@@ -157,24 +266,22 @@ def celo_status():
         "textileReactor": TEXTILE_LIMIT_ORDER_REACTOR,
         "x402PriceUsdt": X402_PRICE_USDT,
         "minEndorsements": MIN_ENDORSEMENTS,
-        "narrativesTotal": len(narratives),
-        "narrativesVerified": verified_count,
-        "activeVerifiedHumans": active_humans,
-        "distributableUsdt": distributable,
+        "signalsTotal": len(narratives),
+        "signalsEligible": eligible_count,
+        "signalsChallenged": challenged_count,
+        "claimableHumans": len(claimable_usdt_by_nullifier),
+        "totalRevenueUsdt": dividend_pool["totalRevenueUsdt"],
     }
 
 
 @router.post("/narratives/submit")
-def submit_narrative_audit(body: NarrativeAuditSubmission):
+@router.post("/signals/submit")
+def submit_signal(body: SignalSubmission):
     if not Web3.is_address(body.user):
         return JSONResponse({"error": "invalid user wallet address"}, status_code=400)
     if not body.consentConfirmed:
         return JSONResponse(
-            {
-                "error": (
-                    "explicit transparent operator consent (consentConfirmed=true) is required"
-                )
-            },
+            {"error": "explicit transparent operator consent (consentConfirmed=true) is required"},
             status_code=400,
         )
     if body.agentId <= 0 or not body.humanNullifier.strip():
@@ -182,6 +289,12 @@ def submit_narrative_audit(body: NarrativeAuditSubmission):
             {"error": "Self Agent ID (agentId) and humanNullifier are required"},
             status_code=400,
         )
+
+    ok_self, self_err, onchain_nullifier = _verify_self_agent_onchain(body.agentId, body.user)
+    if not ok_self:
+        return JSONResponse({"error": self_err}, status_code=403)
+    resolved_nullifier = onchain_nullifier or body.humanNullifier.strip()
+
     if not _valid_http_url(body.claimUrl) or not _valid_http_url(body.primarySourceUrl):
         return JSONResponse(
             {"error": "valid public claimUrl and primarySourceUrl (http/https) are required"},
@@ -189,55 +302,56 @@ def submit_narrative_audit(body: NarrativeAuditSubmission):
         )
     if body.claimUrl.strip().rstrip("/") == body.primarySourceUrl.strip().rstrip("/"):
         return JSONResponse(
-            {"error": "primarySourceUrl must be an independent primary source, not the claim URL"},
+            {"error": "primarySourceUrl must be an independent source, not the same URL"},
             status_code=400,
         )
     if len(body.claimSummary.strip()) < 20 or len(body.omissionOrContrast.strip()) < 40:
         return JSONResponse(
-            {
-                "error": (
-                    "claimSummary (>=20 chars) and objective omissionOrContrast (>=40 chars) required"
-                )
-            },
+            {"error": "claimSummary (>=20 chars) and structured content (>=40 chars) required"},
             status_code=400,
         )
 
-    canonical_trace = json.dumps(
-        {
-            "protocol": "CalchAI-Celo-Narrative-Verification-v1",
-            "verdictType": body.verdictType,
-            "claimSummary": body.claimSummary.strip(),
-            "claimUrl": body.claimUrl.strip(),
-            "primarySourceUrl": body.primarySourceUrl.strip(),
-            "omissionOrContrast": body.omissionOrContrast.strip(),
-            "authorNullifier": body.humanNullifier.strip(),
-        },
-        sort_keys=True,
-        ensure_ascii=False,
-    )
-    cid, pinned = pin_trace(canonical_trace)
+    pii_warnings = detect_pii_warnings(f"{body.claimSummary} {body.omissionOrContrast}")
+    epoch_id = current_epoch_id()
+    author_comm = epoch_commitment(resolved_nullifier, epoch_id)
+
+    # Privacy guarantee: raw humanNullifier is NEVER included in the public IPFS document.
+    ipfs_document = {
+        "protocol": "HumanSignal-Celo-v1",
+        "signalType": body.signalType,
+        "topic": body.topic.strip(),
+        "region": body.region.strip(),
+        "epochId": epoch_id,
+        "authorCommitment": author_comm,
+        "claimSummary": body.claimSummary.strip(),
+        "claimUrl": body.claimUrl.strip(),
+        "primarySourceUrl": body.primarySourceUrl.strip(),
+        "content": body.omissionOrContrast.strip(),
+    }
+    cid, pinned = pin_json_document(ipfs_document)
     if cid in narratives:
-        return JSONResponse(
-            {"error": "narrative audit already submitted (duplicate CID)", "cid": cid},
-            status_code=409,
-        )
+        return JSONResponse({"error": "signal already submitted (duplicate CID)", "cid": cid}, status_code=409)
 
     record = {
         "cid": cid,
         "cidPinned": pinned,
         "cidUrl": gateway_url(cid, pinned),
+        "signalType": body.signalType,
+        "topic": body.topic.strip(),
+        "region": body.region.strip(),
+        "epochId": epoch_id,
+        "authorCommitment": author_comm,
         "authorWallet": Web3.to_checksum_address(body.user),
         "authorAgentId": body.agentId,
-        "authorNullifier": body.humanNullifier.strip(),
-        "consentConfirmed": True,
-        "verdictType": body.verdictType,
+        "authorNullifier": resolved_nullifier,  # kept private in oracle state, never in IPFS
         "claimSummary": body.claimSummary.strip(),
         "claimUrl": body.claimUrl.strip(),
         "primarySourceUrl": body.primarySourceUrl.strip(),
         "omissionOrContrast": body.omissionOrContrast.strip(),
         "endorserNullifiers": [],
-        "endorsements": [],
-        "status": "pending_cross_check",
+        "challenges": [],
+        "queryCitations": 0,
+        "status": "PENDING",
         "createdAt": int(time.time()),
     }
     narratives[cid] = record
@@ -247,63 +361,45 @@ def submit_narrative_audit(body: NarrativeAuditSubmission):
         "cid": cid,
         "cidPinned": pinned,
         "cidUrl": record["cidUrl"],
+        "epochId": epoch_id,
+        "authorCommitment": author_comm,
         "status": record["status"],
+        "piiWarnings": pii_warnings,
         "endorsementsNeeded": MIN_ENDORSEMENTS,
     }
 
 
 @router.post("/narratives/{cid}/endorse")
-def endorse_narrative_audit(cid: str, body: NarrativeEndorsement):
+@router.post("/signals/{cid}/endorse")
+def endorse_signal(cid: str, body: SignalEndorsement):
     record = narratives.get(cid)
     if record is None:
-        return JSONResponse({"error": "narrative CID not found"}, status_code=404)
-    if not Web3.is_address(body.user):
-        return JSONResponse({"error": "invalid user wallet address"}, status_code=400)
-    if not body.consentConfirmed:
-        return JSONResponse(
-            {"error": "explicit operator consent is required to endorse"},
-            status_code=400,
-        )
-    nullifier = body.humanNullifier.strip()
-    if body.agentId <= 0 or not nullifier:
-        return JSONResponse(
-            {"error": "Self Agent ID and humanNullifier are required"},
-            status_code=400,
-        )
+        return JSONResponse({"error": "signal CID not found"}, status_code=404)
+    if record["status"] == "CHALLENGED":
+        return JSONResponse({"error": "challenged signal cannot be endorsed"}, status_code=409)
+    if not Web3.is_address(body.user) or not body.consentConfirmed:
+        return JSONResponse({"error": "valid wallet and explicit consent required"}, status_code=400)
+    if body.agentId <= 0 or not body.humanNullifier.strip():
+        return JSONResponse({"error": "Self Agent ID and humanNullifier required"}, status_code=400)
+
+    ok_self, self_err, onchain_nullifier = _verify_self_agent_onchain(body.agentId, body.user)
+    if not ok_self:
+        return JSONResponse({"error": self_err}, status_code=403)
+    nullifier = onchain_nullifier or body.humanNullifier.strip()
+
     if nullifier == record["authorNullifier"]:
         return JSONResponse(
-            {
-                "error": (
-                    "anti-Sybil: the author's humanNullifier cannot self-endorse, "
-                    "even from a different wallet"
-                )
-            },
+            {"error": "anti-Sybil: author's humanNullifier cannot self-endorse"},
             status_code=409,
         )
     if nullifier in record["endorserNullifiers"]:
-        return JSONResponse(
-            {"error": "this humanNullifier already endorsed this narrative audit"},
-            status_code=409,
-        )
+        return JSONResponse({"error": "humanNullifier already endorsed this signal"}, status_code=409)
     if len(body.verificationNote.strip()) < 15:
-        return JSONResponse(
-            {"error": "verificationNote (>=15 chars) confirming the primary source is required"},
-            status_code=400,
-        )
+        return JSONResponse({"error": "verificationNote (>=15 chars) required"}, status_code=400)
 
     record["endorserNullifiers"].append(nullifier)
-    record["endorsements"].append(
-        {
-            "wallet": Web3.to_checksum_address(body.user),
-            "agentId": body.agentId,
-            "nullifier": nullifier,
-            "note": body.verificationNote.strip(),
-            "timestamp": int(time.time()),
-        }
-    )
     if len(record["endorserNullifiers"]) >= MIN_ENDORSEMENTS:
-        record["status"] = "verified"
-
+        record["status"] = "ELIGIBLE"
     _save_narrative_state()
     return {
         "endorsed": True,
@@ -313,12 +409,45 @@ def endorse_narrative_audit(cid: str, body: NarrativeEndorsement):
     }
 
 
+@router.post("/signals/{cid}/challenge")
+def challenge_signal(cid: str, body: SignalChallenge):
+    """Adversarial challenge with counter-evidence moves a signal to CHALLENGED ($0 payout)."""
+    record = narratives.get(cid)
+    if record is None:
+        return JSONResponse({"error": "signal CID not found"}, status_code=404)
+    if not Web3.is_address(body.user) or not body.consentConfirmed:
+        return JSONResponse({"error": "valid wallet and explicit consent required"}, status_code=400)
+    if not _valid_http_url(body.counterSourceUrl) or len(body.reason.strip()) < 20:
+        return JSONResponse(
+            {"error": "counterSourceUrl (http/https) and reason (>=20 chars) required"},
+            status_code=400,
+        )
+    nullifier = body.humanNullifier.strip()
+    if not nullifier or nullifier == record["authorNullifier"]:
+        return JSONResponse({"error": "independent humanNullifier required to challenge"}, status_code=409)
+
+    record["challenges"].append(
+        {
+            "challengerCommitment": epoch_commitment(nullifier, current_epoch_id()),
+            "counterSourceUrl": body.counterSourceUrl.strip(),
+            "reason": body.reason.strip(),
+            "timestamp": int(time.time()),
+        }
+    )
+    record["status"] = "CHALLENGED"
+    _save_narrative_state()
+    return {"challenged": True, "cid": cid, "status": record["status"]}
+
+
 @router.get("/narratives/feed")
-def x402_verified_narrative_feed(
+@router.get("/signals/query")
+def x402_pay_on_query(
+    topic: str | None = Query(default=None),
+    region: str | None = Query(default=None),
     x_self_agent_id: str | None = Header(default=None, alias="X-Self-Agent-Id"),
     x_payment: str | None = Header(default=None, alias="X-Payment"),
 ):
-    """x402-gated feed of human-verified public narrative audits on Celo Mainnet."""
+    """Pay-on-Query x402 endpoint: credits ONLY the signals actually returned in this query."""
     payment_requirements = {
         "x402Version": 1,
         "scheme": "exact",
@@ -338,7 +467,7 @@ def x402_verified_narrative_feed(
     if not x_self_agent_id or not x_self_agent_id.strip().isdigit():
         return JSONResponse(
             {
-                "error": "Self Agent ID (X-Self-Agent-Id header) and x402 USDt payment required",
+                "error": "Self Agent ID (X-Self-Agent-Id) and x402 USDt payment required",
                 "accepts": [payment_requirements],
             },
             status_code=402,
@@ -346,74 +475,90 @@ def x402_verified_narrative_feed(
     if not x_payment or len(x_payment.strip()) < 10:
         return JSONResponse(
             {
-                "error": "x402 USDt payment proof (X-Payment header) required",
+                "error": "x402 USDt payment proof (X-Payment) required",
                 "accepts": [payment_requirements],
             },
             status_code=402,
         )
 
+    buyer_agent_id = int(x_self_agent_id.strip())
+    ok_buyer, buyer_err, _ = _verify_self_agent_onchain(buyer_agent_id)
+    if not ok_buyer:
+        return JSONResponse({"error": f"buyer Self Agent ID invalid: {buyer_err}"}, status_code=403)
+
     payment_key = x_payment.strip()
     if payment_key in used_x402_payments:
-        return JSONResponse(
-            {"error": "x402 payment proof already consumed (replay rejected)"},
-            status_code=409,
+        return JSONResponse({"error": "x402 payment already consumed (replay rejected)"}, status_code=409)
+
+    ok_pay, pay_err = _verify_usdt_x402_payment_onchain(payment_key)
+    if not ok_pay:
+        return JSONResponse({"error": pay_err}, status_code=402)
+
+    selected = _eligible_signals(topic=topic, region=region)
+    used_x402_payments.add(payment_key)
+    dividend_pool["totalRevenueUsdt"] = round(dividend_pool["totalRevenueUsdt"] + X402_PRICE_USDT, 6)
+    dividend_pool["x402Purchases"] += 1
+
+    # Pay-on-Query attribution: credit ONLY the humans whose signals were selected in THIS query.
+    cited_nullifiers: list[str] = []
+    for sig in selected:
+        sig["queryCitations"] += 1
+        sig["status"] = "MONETIZED"
+        cited_nullifiers.append(sig["authorNullifier"])
+        cited_nullifiers.extend(sig["endorserNullifiers"])
+
+    per_citation_usdt = round(X402_PRICE_USDT / len(cited_nullifiers), 6) if cited_nullifiers else 0.0
+    for nullifier in cited_nullifiers:
+        claimable_usdt_by_nullifier[nullifier] = round(
+            claimable_usdt_by_nullifier.get(nullifier, 0.0) + per_citation_usdt, 6
         )
 
-    used_x402_payments.add(payment_key)
-    dividend_pool["totalRevenueUsdt"] = round(
-        dividend_pool["totalRevenueUsdt"] + X402_PRICE_USDT, 6
-    )
-    dividend_pool["x402Purchases"] += 1
     _save_narrative_state()
-
-    verified_items = [
+    public_signals = [
         {
-            "cid": n["cid"],
-            "cidPinned": n["cidPinned"],
-            "cidUrl": n["cidUrl"],
-            "verdictType": n["verdictType"],
-            "claimSummary": n["claimSummary"],
-            "claimUrl": n["claimUrl"],
-            "primarySourceUrl": n["primarySourceUrl"],
-            "omissionOrContrast": n["omissionOrContrast"],
-            "uniqueHumanVerifiers": 1 + len(n["endorserNullifiers"]),
-            "createdAt": n["createdAt"],
+            "cid": s["cid"],
+            "cidPinned": s["cidPinned"],
+            "cidUrl": s["cidUrl"],
+            "signalType": s["signalType"],
+            "topic": s["topic"],
+            "region": s["region"],
+            "epochId": s["epochId"],
+            "authorCommitment": s["authorCommitment"],
+            "claimSummary": s["claimSummary"],
+            "claimUrl": s["claimUrl"],
+            "primarySourceUrl": s["primarySourceUrl"],
+            "content": s["omissionOrContrast"],
+            "uniqueHumanVerifiers": 1 + len(s["endorserNullifiers"]),
+            "queryCitations": s["queryCitations"],
         }
-        for n in narratives.values()
-        if n["status"] == "verified"
+        for s in selected
     ]
     return {
         "paidUsdt": X402_PRICE_USDT,
-        "buyerAgentId": int(x_self_agent_id.strip()),
+        "buyerAgentId": buyer_agent_id,
         "attributionTag": CELO_ATTRIBUTION_TAG,
-        "verifiedNarratives": verified_items,
-        "dividendPoolUsdt": round(
-            dividend_pool["totalRevenueUsdt"] - dividend_pool["distributedUsdt"], 6
-        ),
+        "signals": public_signals,
+        "verifiedNarratives": public_signals,
+        "creditedRecipients": len(set(cited_nullifiers)),
     }
 
 
 @router.get("/dividends")
-def data_ubi_dividends():
-    """Insolvency-proof Data-UBI dividend calculation + Textile FX USDt -> wARS corridor plan."""
-    active_nullifiers = _active_verified_nullifiers()
-    distributable = round(
-        max(0.0, dividend_pool["totalRevenueUsdt"] - dividend_pool["distributedUsdt"]), 6
-    )
-    per_human_usdt = round(distributable / len(active_nullifiers), 6) if active_nullifiers else 0.0
+def pay_on_query_royalties():
+    """Returns Pay-on-Query escrow readiness & batch Textile FX (USDt -> wARS 18 dec) corridor."""
+    total_claimable = round(sum(claimable_usdt_by_nullifier.values()), 6)
     return {
-        "formula": "perCapita = distributableUsdt / activeVerifiedHumans (insolvency impossible)",
+        "model": "Pay-on-Query royalties (unused/challenged signals earn $0; pull-claim in wARS)",
         "totalRevenueUsdt": dividend_pool["totalRevenueUsdt"],
-        "distributedUsdt": dividend_pool["distributedUsdt"],
-        "distributableUsdt": distributable,
+        "totalClaimableUsdt": total_claimable,
         "x402Purchases": dividend_pool["x402Purchases"],
-        "activeVerifiedHumans": len(active_nullifiers),
-        "perHumanDividendUsdt": per_human_usdt,
+        "claimableHumans": len(claimable_usdt_by_nullifier),
         "settlementCorridor": {
             "fromToken": {"symbol": "USDT", "address": CELO_USDT, "decimals": 6},
             "toToken": {"symbol": "wARS", "address": CELO_WARS, "decimals": 18},
-            "fxRail": "Textile FX",
+            "fxRail": "Textile FX (batch conversion)",
             "textileReactor": TEXTILE_LIMIT_ORDER_REACTOR,
+            "escrowContract": "HumanSignalEscrow.sol (pull-claim)",
             "attributionTag": CELO_ATTRIBUTION_TAG,
             "erc8021Suffix": encode_erc8021(CELO_ATTRIBUTION_TAG),
             "ripioRampTemplate": (

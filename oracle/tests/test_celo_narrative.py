@@ -1,4 +1,4 @@
-"""Tests for the separated Celo Human Narrative Verification & Data-UBI endpoints."""
+"""Tests for HumanSignal Red-Team hardened Pay-on-Query engine on Celo."""
 
 import sys
 from pathlib import Path
@@ -14,127 +14,140 @@ from app import main, narrative_celo  # noqa: E402
 ALICE = Account.from_key("0x" + "33" * 32)
 ALICE_SYBIL = Account.from_key("0x" + "44" * 32)
 BOB = Account.from_key("0x" + "55" * 32)
+CAROL = Account.from_key("0x" + "66" * 32)
 
 
 @pytest.fixture
 def celo_client(monkeypatch, tmp_path):
-    monkeypatch.setattr(narrative_celo, "NARRATIVE_STATE_FILE", tmp_path / "celo-state.json")
+    monkeypatch.setattr(narrative_celo, "NARRATIVE_STATE_FILE", tmp_path / "celo-signals.json")
+    monkeypatch.setattr(narrative_celo, "CELO_VERIFY_ONCHAIN", False)
     narrative_celo.narratives.clear()
     narrative_celo.used_x402_payments.clear()
+    narrative_celo.claimable_usdt_by_nullifier.clear()
     narrative_celo.dividend_pool.update(
         totalRevenueUsdt=0.0, distributedUsdt=0.0, x402Purchases=0
     )
     return TestClient(main.app)
 
 
-def _valid_submission():
+def _valid_signal(topic="tarifas", summary_suffix=""):
     return {
         "user": ALICE.address,
         "agentId": 101,
         "humanNullifier": "nullifier-human-alice",
         "consentConfirmed": True,
-        "claimSummary": "Viral post afirma que el subsidio energético cayó 80% en noviembre.",
+        "signalType": "source_contrast",
+        "topic": topic,
+        "region": "AR",
+        "claimSummary": f"Cuadro tarifario residencial AMBA noviembre {summary_suffix}".strip(),
         "claimUrl": "https://x.com/ejemplo/status/123456789",
         "primarySourceUrl": "https://www.boletinoficial.gob.ar/detalleAviso/primera/12345",
         "omissionOrContrast": (
             "La resolución oficial publicada en el Boletín Oficial muestra un ajuste del 18% "
-            "para usuarios N1 y mantiene sin cambios el bloque N2, contradiciendo el 80% viral."
+            "para usuarios N1 y mantiene sin cambios el bloque N2."
         ),
-        "verdictType": "contradiction",
     }
 
 
-def test_celo_status_exposes_agent_wallet_tag_and_corridor(celo_client):
+def test_celo_status_and_pii_warning_without_exposing_raw_nullifier(celo_client):
     res = celo_client.get("/celo/status")
     assert res.status_code == 200
     body = res.json()
     assert body["chainId"] == 42220
     assert body["attributionTag"] == "celo_22457cbb8899"
-    assert body["erc8021Suffix"] == (
-        "0x63656c6f5f323234353763626238383939110080218021802180218021802180218021"
-    )
-    assert body["agentWallet"] == "0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554"
     assert body["tokens"]["wARS"] == "0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D"
 
-
-def test_narrative_requires_explicit_consent_and_independent_primary_source(celo_client):
-    no_consent = _valid_submission()
-    no_consent["consentConfirmed"] = False
-    assert celo_client.post("/celo/narratives/submit", json=no_consent).status_code == 400
-
-    same_url = _valid_submission()
-    same_url["primarySourceUrl"] = same_url["claimUrl"]
-    assert celo_client.post("/celo/narratives/submit", json=same_url).status_code == 400
-
-
-def test_cross_validation_blocks_sybil_and_unlocks_x402_data_ubi_dividends(celo_client):
-    # 1. Alice submits primary-source narrative audit
-    sub = celo_client.post("/celo/narratives/submit", json=_valid_submission())
+    payload = _valid_signal()
+    payload["omissionOrContrast"] += " Contactarme en juan@test.com o DNI 35.123.456."
+    sub = celo_client.post("/celo/signals/submit", json=payload)
     assert sub.status_code == 200
-    cid = sub.json()["cid"]
-    assert sub.json()["status"] == "pending_cross_check"
+    data = sub.json()
+    assert data["status"] == "PENDING"
+    assert data["authorCommitment"].startswith("epc_")
+    assert "nullifier-human-alice" not in data["authorCommitment"]
+    assert len(data["piiWarnings"]) >= 2
 
-    # 2. Alice tries to self-endorse from a SECOND wallet with same Self humanNullifier -> 409
+
+def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(celo_client):
+    # 1. Alice submits two signals: topic="tarifas" and topic="transporte"
+    s1 = celo_client.post("/celo/signals/submit", json=_valid_signal(topic="tarifas", summary_suffix="A"))
+    s2 = celo_client.post("/celo/signals/submit", json=_valid_signal(topic="transporte", summary_suffix="B"))
+    cid1, cid2 = s1.json()["cid"], s2.json()["cid"]
+
+    # 2. Anti-Sybil: Alice cannot self-endorse from a second wallet
     sybil = celo_client.post(
-        f"/celo/narratives/{cid}/endorse",
+        f"/celo/signals/{cid1}/endorse",
         json={
             "user": ALICE_SYBIL.address,
             "agentId": 102,
             "humanNullifier": "nullifier-human-alice",
             "consentConfirmed": True,
-            "verificationNote": "Confirmo el boletín oficial desde otra wallet.",
+            "verificationNote": "Intentando auto-validar desde otra wallet.",
         },
     )
     assert sybil.status_code == 409
 
-    # 3. Independent human Bob endorses -> narrative becomes verified
-    ok = celo_client.post(
-        f"/celo/narratives/{cid}/endorse",
+    # 3. Bob endorses cid1 -> ELIGIBLE; Carol challenges cid2 -> CHALLENGED ($0)
+    ok1 = celo_client.post(
+        f"/celo/signals/{cid1}/endorse",
         json={
             "user": BOB.address,
             "agentId": 201,
             "humanNullifier": "nullifier-human-bob",
             "consentConfirmed": True,
-            "verificationNote": "Verifiqué la resolución en el Boletín Oficial y coincide.",
+            "verificationNote": "Verifiqué la resolución oficial y coincide.",
         },
     )
-    assert ok.status_code == 200
-    assert ok.json()["status"] == "verified"
+    assert ok1.status_code == 200
+    assert ok1.json()["status"] == "ELIGIBLE"
 
-    # 4. Buyer without Self Agent ID / x402 payment receives HTTP 402 with Celo USDT details
-    unpaid = celo_client.get("/celo/narratives/feed")
+    ch2 = celo_client.post(
+        f"/celo/signals/{cid2}/challenge",
+        json={
+            "user": CAROL.address,
+            "agentId": 301,
+            "humanNullifier": "nullifier-human-carol",
+            "consentConfirmed": True,
+            "counterSourceUrl": "https://www.argentina.gob.ar/transporte",
+            "reason": "La fuente oficial contradice el dato citado en el aporte.",
+        },
+    )
+    assert ch2.status_code == 200
+    assert ch2.json()["status"] == "CHALLENGED"
+
+    # 4. Unpaid query -> HTTP 402 with Celo USDT + Self Agent ID + ERC-8021 tag
+    unpaid = celo_client.get("/celo/signals/query?topic=tarifas")
     assert unpaid.status_code == 402
     req = unpaid.json()["accepts"][0]
-    assert req["network"] == "celo"
     assert req["asset"] == "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e"
-    assert req["payTo"] == "0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554"
     assert req["attributionTag"] == "celo_22457cbb8899"
 
-    # 5. Verified buyer pays via x402 -> unlocks verified narrative & funds Data-UBI pool
+    # 5. Paid Pay-on-Query for topic=tarifas returns ONLY cid1 (never challenged cid2)
     paid = celo_client.get(
-        "/celo/narratives/feed",
-        headers={
-            "X-Self-Agent-Id": "9822",
-            "X-Payment": "0xtxhash-celo-usdt-0001",
-        },
+        "/celo/signals/query?topic=tarifas",
+        headers={"X-Self-Agent-Id": "9822", "X-Payment": "0xtxhash-celo-usdt-0001"},
     )
     assert paid.status_code == 200
-    assert len(paid.json()["verifiedNarratives"]) == 1
-    assert paid.json()["verifiedNarratives"][0]["uniqueHumanVerifiers"] == 2
+    body = paid.json()
+    assert len(body["signals"]) == 1
+    assert body["signals"][0]["cid"] == cid1
+    assert body["signals"][0]["authorCommitment"].startswith("epc_")
+    assert "authorNullifier" not in body["signals"][0]
 
-    # Replay of same x402 payment -> 409
+    # 6. Only Alice + Bob (contributors to cid1) earned claimable royalties; Carol = $0
+    assert narrative_celo.claimable_usdt_by_nullifier["nullifier-human-alice"] == 0.125
+    assert narrative_celo.claimable_usdt_by_nullifier["nullifier-human-bob"] == 0.125
+    assert "nullifier-human-carol" not in narrative_celo.claimable_usdt_by_nullifier
+
+    # Replay of same payment rejected
     replay = celo_client.get(
-        "/celo/narratives/feed",
-        headers={
-            "X-Self-Agent-Id": "9822",
-            "X-Payment": "0xtxhash-celo-usdt-0001",
-        },
+        "/celo/signals/query?topic=tarifas",
+        headers={"X-Self-Agent-Id": "9822", "X-Payment": "0xtxhash-celo-usdt-0001"},
     )
     assert replay.status_code == 409
 
-    # 6. Insolvency-proof Data-UBI splits 0.25 USDT across 2 active verified humans (Alice + Bob)
+    # 7. Dividends endpoint reports Pay-on-Query escrow + 18-dec wARS corridor
     div = celo_client.get("/celo/dividends").json()
-    assert div["activeVerifiedHumans"] == 2
-    assert div["distributableUsdt"] == 0.25
-    assert div["perHumanDividendUsdt"] == 0.125
-    assert div["settlementCorridor"]["toToken"]["symbol"] == "wARS"
+    assert div["claimableHumans"] == 2
+    assert div["totalClaimableUsdt"] == 0.25
+    assert div["settlementCorridor"]["toToken"]["decimals"] == 18

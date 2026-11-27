@@ -59,10 +59,12 @@ function resolveOracleApi() {
 
 export const ORACLE_API = resolveOracleApi().replace(/\/$/, "");
 
-export const CELO_DISTRIBUTOR_ABI = [
-  "function availableBalance() view returns (uint256)",
-  "function totalDistributed() view returns (uint256)",
-  "function requireSelfProof() view returns (bool)",
-  "function oracleAddress() view returns (address)",
-  "function isVerifiedHuman(address user, uint256 agentId) view returns (bool verified, uint256 nullifier)",
+export const CELO_ESCROW_ABI = [
+  "function unallocatedBalance() view returns (uint256)",
+  "function totalCredited() view returns (uint256)",
+  "function totalClaimed() view returns (uint256)",
+  "function claimableByNullifier(uint256) view returns (uint256)",
+  "function claim(uint256 agentId)",
 ];
+
+export const CELO_DISTRIBUTOR_ABI = CELO_ESCROW_ABI;

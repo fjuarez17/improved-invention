@@ -16,12 +16,26 @@ const fmt = (wei, digits = 2) =>
 
 const short = (addr) => (addr ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : "—");
 
+function detectClientPii(text) {
+  const alerts = [];
+  if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text)) {
+    alerts.push("posible correo electrónico");
+  }
+  if (/\b(?:\+?54\s?9?\s?)?(?:11|\d{3,4})[\s-]?\d{3,4}[\s-]?\d{4}\b/.test(text)) {
+    alerts.push("posible teléfono");
+  }
+  if (/\b\d{2}\.?\d{3}\.?\d{3}\b/.test(text)) {
+    alerts.push("posible DNI");
+  }
+  return alerts;
+}
+
 const SAMPLE_SIGNALS = [
   {
     cid: "bafkreihumansignal01arcontext",
-    verdictLabel: "Contexto verificado",
+    verdictLabel: "Dato con fuente oficial",
     verifiers: 3,
-    nullifierPreview: "zk-nullifier:0x9f2a…41c",
+    nullifierPreview: "epc_9f2a7c84b10e (seudónimo semanal)",
     title: "Estado real de tarifas y subsidios residenciales en AMBA",
     body: "Contraste aportado por operadores humanos únicos sobre la publicación oficial del cuadro tarifario N1/N2 frente a resúmenes automatizados que mezclaban categorías.",
     sourceLabel: "Boletín Oficial AR",
@@ -29,9 +43,9 @@ const SAMPLE_SIGNALS = [
   },
   {
     cid: "bafkreihumansignal02corridor",
-    verdictLabel: "Señal de terreno",
+    verdictLabel: "Observación directa",
     verifiers: 2,
-    nullifierPreview: "zk-nullifier:0x4b7e…88d",
+    nullifierPreview: "epc_4b7e12d93a6f (seudónimo semanal)",
     title: "Disponibilidad operativa y tiempos reales de cobro en comercios locales",
     body: "Registro trazable de usuarios reales verificados con Self ZK sobre fricción en pagos digitales y demanda de liquidación instantánea en wARS.",
     sourceLabel: "Fuente pública verificable",
@@ -61,15 +75,21 @@ export default function App() {
 
   const [agentId, setAgentId] = useState("");
   const [humanNullifier, setHumanNullifier] = useState("");
+  const [signalType, setSignalType] = useState("source_contrast");
+  const [topic, setTopic] = useState("tarifas");
   const [claimSummary, setClaimSummary] = useState("");
   const [claimUrl, setClaimUrl] = useState("");
   const [primarySourceUrl, setPrimarySourceUrl] = useState("");
   const [omissionOrContrast, setOmissionOrContrast] = useState("");
-  const [verdictType, setVerdictType] = useState("omission");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [narrativeResult, setNarrativeResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+
+  const clientPiiAlerts = useMemo(
+    () => detectClientPii(`${claimSummary} ${omissionOrContrast}`),
+    [claimSummary, omissionOrContrast]
+  );
 
   const loadVault = useCallback(async () => {
     if (!distributor) {
@@ -77,12 +97,11 @@ export default function App() {
       return;
     }
     try {
-      const [available, distributed, requireSelf] = await Promise.all([
-        distributor.availableBalance(),
-        distributor.totalDistributed(),
-        distributor.requireSelfProof(),
+      const [available, distributed] = await Promise.all([
+        distributor.unallocatedBalance(),
+        distributor.totalClaimed(),
       ]);
-      setCeloVault({ available, distributed, requireSelf });
+      setCeloVault({ available, distributed });
     } catch {
       setCeloVault(null);
     }
@@ -168,7 +187,7 @@ export default function App() {
     setError(null);
     setNarrativeResult(null);
     try {
-      const res = await fetch(`${ORACLE_API}/celo/narratives/submit`, {
+      const res = await fetch(`${ORACLE_API}/celo/signals/submit`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -176,11 +195,13 @@ export default function App() {
           agentId: Number(agentId) || 0,
           humanNullifier: humanNullifier.trim(),
           consentConfirmed,
+          signalType,
+          topic,
+          region: "AR",
           claimSummary,
           claimUrl,
           primarySourceUrl,
           omissionOrContrast,
-          verdictType,
         }),
       });
       const data = await res.json();
@@ -307,11 +328,11 @@ export default function App() {
           <span className="kpi-sub">Insolvencia imposible: solo lo cobrado</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Tesorería on-chain</span>
+          <span className="kpi-label">Tesorería on-chain (Pull-Claim)</span>
           <span className="kpi-value">
             {celoVault ? `${fmt(celoVault.available, 2)} ${net.payoutSymbol}` : "Lista para deploy"}
           </span>
-          <span className="kpi-sub">CeloCognitiveDistributor.sol</span>
+          <span className="kpi-sub">HumanSignalEscrow.sol (wARS 18 dec)</span>
         </div>
       </section>
 
@@ -369,7 +390,7 @@ export default function App() {
 
           <div className="x402-box">
             <div className="x402-head">
-              <span className="x402-code">GET /celo/narratives/feed · HTTP 402 (x402 + Self Agent ID)</span>
+              <span className="x402-code">GET /celo/signals/query?topic=tarifas · HTTP 402 (Pay-on-Query x402 + Self)</span>
               <button
                 type="button"
                 className="secondary"
@@ -385,18 +406,23 @@ export default function App() {
 
       {activeTab === "submit" && (
         <section className="panel">
-          <h2>Aportar señal humana trazable (opt-in transparente)</h2>
+          <h2>Aportar señal humana estructurada (privacidad protegida)</h2>
           <p className="panel-sub">
-            El propio operador convalida su ejecución con <strong>Self ZK</strong> sin exponer DNI ni datos personales.
-            Cuando otro humano único corrobora el aporte, pasa al feed pago x402 y participa del dividendo en{" "}
-            <strong>wARS</strong>.
+            Elegí qué tipo de aporte hacés. Tu identidad real y tu <strong>humanNullifier</strong> nunca se suben al
+            texto público en IPFS (se usa un seudónimo semanal). Cobrás en <strong>wARS</strong> solo cuando un agente
+            consulta tu aporte vía x402.
           </p>
           <div className="form-grid">
-            <select value={verdictType} onChange={(e) => setVerdictType(e.target.value)}>
-              <option value="omission">Contexto / dato público omitido</option>
-              <option value="corroborated">Corroboración humana con fuente</option>
-              <option value="contradiction">Contraste directo con fuente oficial</option>
+            <select value={signalType} onChange={(e) => setSignalType(e.target.value)}>
+              <option value="direct_observation">Observación directa (lo constaté en persona)</option>
+              <option value="source_contrast">Dato con fuente oficial / contraste documental</option>
+              <option value="hypothesis">Análisis / opinión (marcado como no fáctico)</option>
             </select>
+            <input
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="Tema (ej. tarifas, comercios, transporte)"
+            />
             <input
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
@@ -405,7 +431,7 @@ export default function App() {
             <input
               value={humanNullifier}
               onChange={(e) => setHumanNullifier(e.target.value)}
-              placeholder="Self humanNullifier (ZK, sin DNI)"
+              placeholder="Self humanNullifier (privado, no va a IPFS)"
             />
           </div>
           <div className="form-grid">
@@ -433,6 +459,12 @@ export default function App() {
             onChange={(e) => setOmissionOrContrast(e.target.value)}
             placeholder="Aporte humano trazable: qué contexto real o fuente aporta tu verificación (mín. 40 caracteres)."
           />
+          {clientPiiAlerts.length > 0 && (
+            <div className="error">
+              Alerta de privacidad local: tu texto contiene {clientPiiAlerts.join(", ")}. Borrá esos datos personales
+              antes de publicar en IPFS.
+            </div>
+          )}
           <label className="consent-box">
             <input
               type="checkbox"
@@ -440,8 +472,9 @@ export default function App() {
               onChange={(e) => setConsentConfirmed(e.target.checked)}
             />
             <span>
-              Convalido de forma transparente esta ejecución humana: acepto publicar la traza anonimizada (sin datos
-              personales) para verificación cruzada anti-bot y recibir micro-dividendos en wARS por consultas x402.
+              Convalido de forma transparente esta ejecución humana: acepto publicar la traza con seudónimo semanal (sin
+              datos personales ni nullifier en IPFS) y acumular regalías en wARS cuando agentes consulten mi aporte vía
+              x402.
             </span>
           </label>
           <button className="primary" onClick={submitSignal} disabled={busy}>
@@ -451,9 +484,10 @@ export default function App() {
             <div className="result-ok">
               <strong>Señal registrada · estado: {narrativeResult.status}</strong>
               <span className="mono">CID: {narrativeResult.cid}</span>
+              <span className="mono">Seudónimo IPFS: {narrativeResult.authorCommitment}</span>
               <span>
-                Requiere {narrativeResult.endorsementsNeeded} validación cruzada de otro humano único (Self ZK) para
-                habilitar el cobro x402.
+                Nace en PENDING (cuesta $0). Al ser corroborada por otro humano único pasa a ELIGIBLE y cobra en wARS
+                cada vez que sea consultada vía x402.
               </span>
             </div>
           )}

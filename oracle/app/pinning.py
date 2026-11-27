@@ -33,9 +33,9 @@ def trace_document(reasoning: str) -> dict:
     return {"protocol": "CalchAI Proof of Reasoning", "reasoning": reasoning}
 
 
-def pin_trace(reasoning: str) -> tuple[str, bool]:
-    """Returns (cid, pinned). Falls back to the deterministic CID on any failure."""
-    document = trace_document(reasoning)
+def pin_json_document(document: dict) -> tuple[str, bool]:
+    """Pins an arbitrary JSON document directly (used by HumanSignal on Celo)."""
+    serialized = json.dumps(document, sort_keys=True, ensure_ascii=False)
     try:
         if PINATA_JWT:
             response = httpx.post(
@@ -49,14 +49,22 @@ def pin_trace(reasoning: str) -> tuple[str, bool]:
         if IPFS_API_URL:
             response = httpx.post(
                 f"{IPFS_API_URL.rstrip('/')}/api/v0/add",
-                files={"file": ("trace.json", json.dumps(document, sort_keys=True).encode())},
+                files={"file": ("signal.json", serialized.encode())},
                 timeout=PIN_TIMEOUT,
             )
             response.raise_for_status()
             return response.json()["Hash"], True
     except (httpx.HTTPError, KeyError, ValueError):
-        pass  # a pinning outage must not block the reward loop
-    return deterministic_cid(reasoning), False
+        pass
+    return deterministic_cid(serialized), False
+
+
+def pin_trace(reasoning: str) -> tuple[str, bool]:
+    """Returns (cid, pinned). Falls back to the deterministic CID on any failure."""
+    cid, pinned = pin_json_document(trace_document(reasoning))
+    if not pinned:
+        return deterministic_cid(reasoning), False
+    return cid, True
 
 
 def gateway_url(cid: str, pinned: bool) -> str | None:

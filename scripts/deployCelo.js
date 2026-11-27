@@ -1,7 +1,6 @@
 const { ethers, network } = require("hardhat");
 const fs = require("fs");
 const path = require("path");
-const { ALLOCATIONS, tgeAmount } = require("./tokenomics");
 
 // Official Self Agent ID (ERC-8004 + Proof-of-Human) registries on Celo.
 const SELF_REGISTRIES = {
@@ -19,101 +18,62 @@ const CELO_MAINNET_ADDRESSES = {
   textileReactor: "0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3",
 };
 
-// Default to wARS on Celo Mainnet (or override with PAYOUT_TOKEN_ADDRESS for USD₮ / $COGN).
-const DEFAULT_STABLECOINS = {
-  42220: CELO_MAINNET_ADDRESSES.wARS,
-};
-
-function wallets(deployer) {
-  return {
-    owner: process.env.OWNER_ADDRESS || deployer,
-    oracle: process.env.ORACLE_ADDRESS || deployer,
-    treasury: process.env.TREASURY_ADDRESS || deployer,
-    team: process.env.TEAM_ADDRESS || deployer,
-    investors: process.env.INVESTORS_ADDRESS || deployer,
-    airdrop: process.env.AIRDROP_ADDRESS || deployer,
-  };
-}
-
 async function main() {
   const [signer] = await ethers.getSigners();
   const deployer = await signer.getAddress();
   const chainId = Number((await ethers.provider.getNetwork()).chainId);
-  const w = wallets(deployer);
 
   if (chainId === 10143) {
-    throw new Error("deployCelo.js is Celo-only; use scripts/deploy.js for Monad Testnet.");
+    throw new Error("deployCelo.js is Celo-only; Monad is not supported on this branch.");
   }
 
-  console.log(`Celo deploy | Network: ${network.name} (chainId ${chainId}) | Deployer: ${deployer}`);
-
-  // 1. Deploy $COGN + Vesting on Celo (same audited ERC-20 + irrevocable vesting, isolated from Monad).
-  const token = await ethers.deployContract("CognitionToken", [deployer, deployer]);
-  await token.waitForDeployment();
-  const tokenAddress = await token.getAddress();
-  console.log(`CognitionToken (Celo): ${tokenAddress}`);
-
-  const vesting = await ethers.deployContract("CognitionVesting", [tokenAddress, deployer]);
-  await vesting.waitForDeployment();
-  const vestingAddress = await vesting.getAddress();
-  console.log(`CognitionVesting (Celo): ${vestingAddress}`);
-
-  await (await token.setOracleAddress(w.oracle)).wait();
-  await (await token.transfer(w.airdrop, ALLOCATIONS.airdrop.amount)).wait();
-
-  const locked = ["treasury", "team", "investors"];
-  const lockedTotal = locked.reduce((acc, key) => acc + ALLOCATIONS[key].amount, 0n);
-  await (await token.transfer(vestingAddress, lockedTotal)).wait();
-
-  const start = (await ethers.provider.getBlock("latest")).timestamp;
-  for (const key of locked) {
-    const a = ALLOCATIONS[key];
-    await (
-      await vesting.createSchedule(w[key], a.label, a.amount, tgeAmount(a), start, a.cliff, a.duration)
-    ).wait();
-  }
-
-  // 2. Deploy CeloCognitiveDistributor (Self Agent ID ERC-8004 + Stablecoin / $COGN payout vault).
+  const owner = process.env.OWNER_ADDRESS || deployer;
+  const oracle = process.env.ORACLE_ADDRESS || deployer;
   const selfRegistry =
     process.env.SELF_REGISTRY_ADDRESS || SELF_REGISTRIES[chainId] || ethers.ZeroAddress;
   const payoutToken =
-    process.env.PAYOUT_TOKEN_ADDRESS || DEFAULT_STABLECOINS[chainId] || tokenAddress;
-  const maxRewardPerClaim = BigInt(
-    process.env.CELO_MAX_REWARD_PER_CLAIM || ethers.parseUnits("10", payoutToken === tokenAddress ? 18 : 6).toString(),
-  );
+    process.env.PAYOUT_TOKEN_ADDRESS ||
+    (chainId === 42220 ? CELO_MAINNET_ADDRESSES.wARS : "");
 
-  const distributor = await ethers.deployContract("CeloCognitiveDistributor", [
+  if (!payoutToken) {
+    throw new Error(
+      "Set PAYOUT_TOKEN_ADDRESS for testnet deployments (on Celo Mainnet it defaults to Ripio wARS 18 decimals)."
+    );
+  }
+
+  console.log(`HumanSignal Celo deploy | Network: ${network.name} (chainId ${chainId}) | Deployer: ${deployer}`);
+
+  const escrow = await ethers.deployContract("HumanSignalEscrow", [
     payoutToken,
     selfRegistry,
     deployer,
-    maxRewardPerClaim,
   ]);
-  await distributor.waitForDeployment();
-  const distributorAddress = await distributor.getAddress();
-  console.log(`CeloCognitiveDistributor: ${distributorAddress}`);
-  console.log(`  payoutToken:  ${payoutToken}`);
-  console.log(`  selfRegistry: ${selfRegistry}`);
+  await escrow.waitForDeployment();
+  const escrowAddress = await escrow.getAddress();
+  await (await escrow.setOracleAddress(oracle)).wait();
 
-  await (await distributor.setOracleAddress(w.oracle)).wait();
-
-  if (w.owner.toLowerCase() !== deployer.toLowerCase()) {
-    await (await token.transferOwnership(w.owner)).wait();
-    await (await vesting.transferOwnership(w.owner)).wait();
-    await (await distributor.transferOwnership(w.owner)).wait();
-    console.log(`Ownership transfer initiated to ${w.owner} (must accept via acceptOwnership)`);
+  if (owner.toLowerCase() !== deployer.toLowerCase()) {
+    await (await escrow.transferOwnership(owner)).wait();
+    console.log(`Ownership transfer initiated to ${owner} (must call acceptOwnership)`);
   }
 
+  console.log(`HumanSignalEscrow: ${escrowAddress}`);
+  console.log(`  payoutToken (wARS 18 dec): ${payoutToken}`);
+  console.log(`  selfRegistry (ERC-8004):   ${selfRegistry}`);
+  console.log(`  oracle:                    ${oracle}`);
+
   const deployment = {
+    project: "HumanSignal",
     network: network.name,
     chainId,
-    token: tokenAddress,
-    vesting: vestingAddress,
-    distributor: distributorAddress,
+    escrow: escrowAddress,
     payoutToken,
+    payoutDecimals: chainId === 42220 && payoutToken === CELO_MAINNET_ADDRESSES.wARS ? 18 : null,
     selfRegistry,
-    oracle: w.oracle,
-    wallets: w,
-    tgeTimestamp: start,
+    oracle,
+    owner,
+    attributionTag: process.env.ATTRIBUTION_TAG || "celo_22457cbb8899",
+    corridor: chainId === 42220 ? CELO_MAINNET_ADDRESSES : undefined,
   };
 
   const outDir = path.join(__dirname, "..", "deployments");
