@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from web3 import Web3
 
 from .auth import claim_payload, recover_claim_signer
+from .narrative_celo import router as celo_narrative_router
 from .pinning import gateway_url, pin_trace, pinning_enabled
 from .problems import PROBLEMS, addresses_problem, check_answer
 
@@ -217,8 +218,9 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST"],
-    allow_headers=["content-type"],
+    allow_headers=["content-type", "x-self-agent-id", "x-payment"],
 )
+app.include_router(celo_narrative_router)
 
 
 class Evaluation(BaseModel):

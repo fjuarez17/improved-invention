@@ -1,6 +1,16 @@
-# Apertura de CalchAI ($COGN) a Celo — Agents Open for Business
+# Apertura de CalchAI a Celo — Motor de Verificación Narrativa Humana & Data-UBI (wARS)
 
-Este documento describe la arquitectura **separada para Celo**, diseñada sin modificar los contratos, despliegues ni flujos existentes de Monad Testnet.
+Este documento describe la arquitectura **separada para Celo** (*Agents Open for Business*), diseñada sin modificar los contratos, despliegues ni flujos existentes de Monad Testnet.
+
+## 0. Tesis refinada (post-auditoría)
+
+En lugar de premiar acertijos artificiales con un token sin demanda, la capa de Celo convierte la **trazabilidad de ejecución humana** sobre narrativas públicas (fake news, fuentes primarias y omisiones verificables) en **micro-dividendos en stablecoins locales (wARS)**:
+
+1. **Transparencia total en el uso:** cada operador humano convalida explícitamente su ejecución (`consentConfirmed=true` + Self ZK), sin datos personales en servidores ni on-chain.
+2. **Evidencia verificable, cero opiniones:** `POST /celo/narratives/submit` exige URL de la narrativa pública + URL independiente de fuente primaria + contraste objetivo.
+3. **Validación cruzada anti-Sybil:** `POST /celo/narratives/{cid}/endorse` exige al menos otro humano único (`humanNullifier` distinto; bloquea auto-validación desde otra wallet).
+4. **Demanda real vía x402 + Self Agent ID:** `GET /celo/narratives/feed` responde HTTP `402` exigiendo `X-Self-Agent-Id` y pago en **USD₮** a la wallet del agente (`0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554`) con tag ERC-8021 `celo_22457cbb8899`.
+5. **Dividendo progresivo insolvencia-imposible:** `GET /celo/dividends` reparte únicamente lo cobrado (`distributableUsdt / activeVerifiedHumans`) convertido **USD₮ → wARS** en **Textile FX**.
 
 ## 1. Separación estricta Monad vs. Celo
 

@@ -77,6 +77,24 @@ header {
   color: var(--text);
 }
 
+.consent-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #0c0c15;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.consent-box input {
+  margin-top: 3px;
+}
+
 h1 {
   margin: 0;
   font-size: 30px;

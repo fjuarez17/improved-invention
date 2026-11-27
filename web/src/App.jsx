@@ -56,6 +56,14 @@ export default function App() {
   const [problemId, setProblemId] = useState("");
   const [answer, setAnswer] = useState("");
   const [agentId, setAgentId] = useState("");
+  const [humanNullifier, setHumanNullifier] = useState("");
+  const [claimSummary, setClaimSummary] = useState("");
+  const [claimUrl, setClaimUrl] = useState("");
+  const [primarySourceUrl, setPrimarySourceUrl] = useState("");
+  const [omissionOrContrast, setOmissionOrContrast] = useState("");
+  const [verdictType, setVerdictType] = useState("contradiction");
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [narrativeResult, setNarrativeResult] = useState(null);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -289,6 +297,44 @@ export default function App() {
     }
   }
 
+  async function submitNarrativeAudit() {
+    if (!account) return connect();
+    if (!consentConfirmed) {
+      setError("Debés marcar la convalidación transparente del operador antes de enviar.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNarrativeResult(null);
+    try {
+      const res = await fetch(`${ORACLE_API}/celo/narratives/submit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          user: account,
+          agentId: Number(agentId) || 0,
+          humanNullifier: humanNullifier.trim(),
+          consentConfirmed,
+          claimSummary,
+          claimUrl,
+          primarySourceUrl,
+          omissionOrContrast,
+          verdictType,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(`Motor Narrativo Celo: ${data.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      setNarrativeResult(data);
+    } catch (e) {
+      setError(`Oráculo Celo: ${e.message}. ¿Está corriendo el oráculo con /celo/narratives/submit?`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function acceptOwnership() {
     if (!net.tokenAddress || !net.vestingAddress) return;
     setError(null);
@@ -346,45 +392,130 @@ export default function App() {
       {error && <div className="error">{error}</div>}
 
       {net.isCelo && (
-        <section className="panel celo-panel">
-          <h2>Apertura a Celo · Agents Open for Business</h2>
-          <p className="hint">
-            Despliegue separado de Monad. Combina <strong>Self Agent ID (ERC-8004 + Proof-of-Human ZK)</strong> para
-            frenar granjas Sybil por humano único y <strong>CeloCognitiveDistributor</strong> para liquidar en{" "}
-            <strong>{net.payoutSymbol}</strong> desde tesorería prefondeada (sin insolvencia).
-          </p>
-          <div className="celo-meta">
-            <span>
-              Chain ID: <strong>{net.chainId}</strong>
-            </span>
-            <span>
-              Self Registry:{" "}
-              <a
-                href={`${explorer}/address/${net.selfRegistryAddress}`}
-                target="_blank"
-                rel="noreferrer"
-                className="mono"
-              >
-                {short(net.selfRegistryAddress)} ↗
-              </a>
-            </span>
-            <span>
-              Estado:{" "}
-              <strong>
-                {net.tokenAddress
-                  ? "Desplegado en Celo"
-                  : "Listo para deploy (npm run deploy:celo:sepolia / deploy:celo)"}
-              </strong>
-            </span>
-          </div>
-          {celoVault && (
-            <div className="celo-meta" style={{ marginTop: 8 }}>
-              <span>Tesorería disponible: {fmt(celoVault.available, 2)}</span>
-              <span>Distribuido: {fmt(celoVault.distributed, 2)}</span>
-              <span>Self ZK obligatorio: {celoVault.requireSelf ? "Sí" : "No"}</span>
+        <>
+          <section className="panel celo-panel">
+            <h2>Motor de Verificación Narrativa Humana · Data-UBI en wARS</h2>
+            <p className="hint">
+              Despliegue separado de Monad para <strong>Celo · Agents Open for Business</strong>. Humanos únicos
+              verificados con <strong>Self ZK (ERC-8004)</strong> auditan narrativas públicas y omisiones con{" "}
+              <strong>fuente primaria verificable</strong>. Agentes compradores pagan en <strong>USD₮ vía x402</strong>{" "}
+              y el agente tesorero convierte <strong>USD₮ → wARS (Textile FX)</strong> para pagar micro-dividendos en
+              moneda local (insolvencia imposible).
+            </p>
+            <div className="celo-meta">
+              <span>
+                Chain ID: <strong>{net.chainId}</strong>
+              </span>
+              <span>
+                Tag ERC-8021: <strong className="mono">celo_22457cbb8899</strong>
+              </span>
+              <span>
+                Agent Wallet:{" "}
+                <a
+                  href={`${explorer}/address/0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mono"
+                >
+                  0x8c4e…0554 ↗
+                </a>
+              </span>
+              <span>
+                Self Registry:{" "}
+                <a
+                  href={`${explorer}/address/${net.selfRegistryAddress}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mono"
+                >
+                  {short(net.selfRegistryAddress)} ↗
+                </a>
+              </span>
             </div>
-          )}
-        </section>
+            {celoVault && (
+              <div className="celo-meta" style={{ marginTop: 8 }}>
+                <span>Tesorería disponible: {fmt(celoVault.available, 2)}</span>
+                <span>Distribuido: {fmt(celoVault.distributed, 2)}</span>
+                <span>Self ZK obligatorio: {celoVault.requireSelf ? "Sí" : "No"}</span>
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2>Auditar narrativa pública (evidencia con fuente primaria)</h2>
+            <p className="hint">
+              Cero opiniones subjetivas: solo se aceptan auditorías con URL pública + fuente primaria independiente +
+              validación cruzada de otro humano único (Self ZK) antes de habilitar cobro x402 y dividendo en wARS.
+            </p>
+            <div className="problem-row">
+              <select value={verdictType} onChange={(e) => setVerdictType(e.target.value)}>
+                <option value="contradiction">Contradicción (fake news vs. fuente oficial)</option>
+                <option value="omission">Omisión verificable (dato oficial no citado)</option>
+                <option value="corroborated">Corroborado con fuente primaria</option>
+              </select>
+              <input
+                value={agentId}
+                onChange={(e) => setAgentId(e.target.value)}
+                placeholder="Self Agent ID (ERC-8004, ej. 101)"
+              />
+              <input
+                value={humanNullifier}
+                onChange={(e) => setHumanNullifier(e.target.value)}
+                placeholder="Self humanNullifier (ZK, sin DNI)"
+              />
+            </div>
+            <div className="problem-row">
+              <input
+                value={claimUrl}
+                onChange={(e) => setClaimUrl(e.target.value)}
+                placeholder="URL de la narrativa pública / post viral (https://...)"
+              />
+              <input
+                value={primarySourceUrl}
+                onChange={(e) => setPrimarySourceUrl(e.target.value)}
+                placeholder="URL de la fuente primaria verificable (Boletín Oficial, dato público...)"
+              />
+            </div>
+            <div className="problem-row">
+              <input
+                value={claimSummary}
+                onChange={(e) => setClaimSummary(e.target.value)}
+                placeholder="Resumen concreto de lo que afirma la narrativa pública"
+              />
+            </div>
+            <textarea
+              rows={4}
+              value={omissionOrContrast}
+              onChange={(e) => setOmissionOrContrast(e.target.value)}
+              placeholder="Contraste objetivo: qué dice la narrativa viral vs. qué demuestra exactamente la fuente primaria (mín. 40 caracteres)."
+            />
+            <label className="consent-box">
+              <input
+                type="checkbox"
+                checked={consentConfirmed}
+                onChange={(e) => setConsentConfirmed(e.target.checked)}
+              />
+              <span>
+                Convalido de forma transparente esta ejecución humana: acepto publicar la traza anonimizada (sin datos
+                personales) para verificación cruzada y recibir micro-dividendos en wARS cuando agentes compren el feed
+                vía x402.
+              </span>
+            </label>
+            <button className="primary" onClick={submitNarrativeAudit} disabled={busy}>
+              {busy ? "Registrando auditoría…" : "Convalidar y enviar auditoría narrativa"}
+            </button>
+            {narrativeResult && (
+              <div className="result ok">
+                <strong>Auditoría registrada · estado: {narrativeResult.status}</strong>
+                <div className="mono">CID: {narrativeResult.cid}</div>
+                <div>
+                  Requiere {narrativeResult.endorsementsNeeded} validación cruzada de otro humano único (Self ZK) para
+                  entrar al feed pago x402 (USD₮ → wARS).
+                </div>
+              </div>
+            )}
+          </section>
+        </>
       )}
 
       {account && pendingOwner && account.toLowerCase() === pendingOwner.toLowerCase() && (
