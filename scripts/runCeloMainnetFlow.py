@@ -140,6 +140,45 @@ def build_x402_usdt_eip3009_payload(account: Account, pay_to: str, amount_atomic
     return payment_payload, payment_requirements
 
 
+def request_textile_rfq(taker: str, sell_amount_atomic: int, api_url: str = TEXTILE_API_URL) -> dict:
+    """Requests a USDt -> wARS RFQ quote from Textile FX (`/v2/rfq/request`) on Celo Mainnet."""
+    headers = {"Content-Type": "application/json"}
+    api_key = os.environ.get("TEXTILE_API_KEY", "").strip()
+    if api_key:
+        headers["x-api-key"] = api_key
+    body = {
+        "chainId": 42220,
+        "sellToken": USDT_ADDRESS,
+        "buyToken": WARS_ADDRESS,
+        "sellAmount": str(sell_amount_atomic),
+        "taker": Web3.to_checksum_address(taker),
+    }
+    res = httpx.post(f"{api_url}/v2/rfq/request", json=body, headers=headers, timeout=25.0)
+    res.raise_for_status()
+    return res.json()
+
+
+def prepare_textile_tagged_txs(rfq_response: dict, fallback_approve_data: str, tag: str = DEFAULT_ATTRIBUTION_TAG) -> dict:
+    """Extracts `transactions.approve` + `transactions.swap` from Textile RFQ and tags BOTH with ERC-8021."""
+    txs = rfq_response.get("transactions") or {}
+    approve_tx = txs.get("approve") or {"to": USDT_ADDRESS, "data": fallback_approve_data, "value": 0}
+    swap_tx = txs.get("swap") or {}
+    if not swap_tx.get("to") or not swap_tx.get("data"):
+        raise ValueError("Textile RFQ response missing `transactions.swap` (`to` / `data`)")
+
+    tagged_approve = {
+        "to": Web3.to_checksum_address(approve_tx["to"]),
+        "data": append_erc8021_suffix(approve_tx["data"], tag=tag),
+        "value": int(approve_tx.get("value") or 0),
+    }
+    tagged_swap = {
+        "to": Web3.to_checksum_address(swap_tx["to"]),
+        "data": append_erc8021_suffix(swap_tx["data"], tag=tag),
+        "value": int(swap_tx.get("value") or 0),
+    }
+    return {"approve": tagged_approve, "swap": tagged_swap}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="HumanSignal Celo Mainnet live executor")
     parser.add_argument("--dry-run", action="store_true", help="Verify facilitator, balances, and tagged calldata without sending txs")
@@ -214,13 +253,25 @@ def main() -> None:
         ).json()
         report["x402Settle"] = settle_res
 
-    # 4. Tagged approve for Textile LimitOrderReactor (if enough USDT for swap)
+    # 4. Tagged approve + Textile FX `/v2/rfq/request` -> `transactions.swap` via single `send_tagged()`
     if usdt_bal >= args.swap_usdt:
+        rfq_quote = request_textile_rfq(account.address, int(round(args.swap_usdt * 1e6)))
+        tagged_bundle = prepare_textile_tagged_txs(rfq_quote, approve_calldata, tag=DEFAULT_ATTRIBUTION_TAG)
+        report["textileRfqId"] = rfq_quote.get("quoteId") or rfq_quote.get("id")
         report["taggedApproveTx"] = send_tagged(
             w3=w3,
             account=account,
-            to=USDT_ADDRESS,
-            data=approve_calldata,
+            to=tagged_bundle["approve"]["to"],
+            data=tagged_bundle["approve"]["data"],
+            value=tagged_bundle["approve"]["value"],
+            tag=DEFAULT_ATTRIBUTION_TAG,
+        )
+        report["taggedTextileSwapTx"] = send_tagged(
+            w3=w3,
+            account=account,
+            to=tagged_bundle["swap"]["to"],
+            data=tagged_bundle["swap"]["data"],
+            value=tagged_bundle["swap"]["value"],
             tag=DEFAULT_ATTRIBUTION_TAG,
         )
 

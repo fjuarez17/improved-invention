@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from web3 import Web3
 
+from .celo_store import CeloStateStore
 from .pinning import gateway_url, pin_json_document
 
 CELO_MAINNET_CHAIN_ID = 42220
@@ -66,9 +67,10 @@ NARRATIVE_STATE_FILE = Path(
     os.environ.get("CELO_NARRATIVE_STATE_FILE", ROOT / "celo-signals-state.json")
 )
 
+state_store = CeloStateStore()
 router = APIRouter(prefix="/celo", tags=["celo-humansignal"])
 
-# In-memory + JSON-persisted state for HumanSignal Pay-on-Query ledger.
+# Concurrent DB-backed state (Supabase Postgres when configured, SQLite WAL by default).
 narratives: dict[str, dict] = {}
 used_x402_payments: set[str] = set()
 claimable_usdt_by_nullifier: dict[str, float] = {}
@@ -181,29 +183,16 @@ def _settle_x402_via_facilitator(payment_header: str, payment_requirements: dict
 
 
 def _save_narrative_state() -> None:
-    try:
-        tmp_path = NARRATIVE_STATE_FILE.with_suffix(".tmp")
-        tmp_path.write_text(
-            json.dumps(
-                {
-                    "narratives": narratives,
-                    "usedX402Payments": sorted(used_x402_payments),
-                    "claimableUsdtByNullifier": claimable_usdt_by_nullifier,
-                    "dividendPool": dividend_pool,
-                },
-                indent=2,
-            )
-        )
-        os.replace(tmp_path, NARRATIVE_STATE_FILE)
-    except OSError:
-        pass
+    state_store.save_all(
+        narratives=narratives,
+        used_payments=used_x402_payments,
+        claimable_by_nullifier=claimable_usdt_by_nullifier,
+        dividend_pool=dividend_pool,
+    )
 
 
 def _load_narrative_state() -> None:
-    try:
-        data = json.loads(NARRATIVE_STATE_FILE.read_text())
-    except (OSError, ValueError):
-        return
+    data = state_store.load_all()
     narratives.update(data.get("narratives") or {})
     used_x402_payments.update(data.get("usedX402Payments") or [])
     claimable_usdt_by_nullifier.update(data.get("claimableUsdtByNullifier") or {})
@@ -327,6 +316,7 @@ def celo_status():
         "signalsTotal": len(narratives),
         "signalsEligible": eligible_count,
         "signalsChallenged": challenged_count,
+        "storageBackend": state_store.backend,
         "claimableHumans": len(claimable_usdt_by_nullifier),
         "totalRevenueUsdt": dividend_pool["totalRevenueUsdt"],
     }

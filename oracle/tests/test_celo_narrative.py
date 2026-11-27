@@ -183,14 +183,37 @@ def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(ce
         "80218021802180218021802180218021"
     )
 
-    # Verify single sendTagged helper appends ERC-8021 to approve and swap calldata
+    # Verify single sendTagged helper appends ERC-8021 to approve and Textile `transactions.swap`
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
     from celoTaggedTx import append_erc8021_suffix
+    from runCeloMainnetFlow import LIMIT_ORDER_REACTOR, prepare_textile_tagged_txs
 
     tagged_approve = append_erc8021_suffix("0x095ea7b300000000", "celo_22457cbb8899")
     assert tagged_approve.endswith("80218021802180218021802180218021")
     # Idempotent: calling twice does not duplicate suffix
     assert append_erc8021_suffix(tagged_approve, "celo_22457cbb8899") == tagged_approve
+
+    mock_rfq = {
+        "quoteId": "rfq-test-001",
+        "transactions": {
+            "swap": {
+                "to": LIMIT_ORDER_REACTOR,
+                "data": "0x3593564c000000000000000000000000deadbeef",
+                "value": "0",
+            }
+        },
+    }
+    bundle = prepare_textile_tagged_txs(mock_rfq, "0x095ea7b300000000", "celo_22457cbb8899")
+    assert bundle["approve"]["data"].endswith("80218021802180218021802180218021")
+    assert bundle["swap"]["to"] == LIMIT_ORDER_REACTOR
+    assert bundle["swap"]["data"].endswith("80218021802180218021802180218021")
+
+    # Verify SQLite WAL concurrent store persistence round-trip
+    from app.celo_store import CeloStateStore
+
+    reloaded = CeloStateStore().load_all()
+    assert cid1 in reloaded["narratives"]
+    assert reloaded["narratives"][cid1]["status"] == "ELIGIBLE"
 
     # 5. Paid Pay-on-Query for topic=tarifas returns ONLY cid1 (never challenged cid2)
     paid = celo_client.get(
