@@ -1,10 +1,10 @@
-# CalchAI en Celo — Motor de Verificación Narrativa Humana & Data-UBI (wARS)
+# HumanSignal en Celo — Señal Humana Trazable (Cero Bots) & Data-UBI (wARS)
 
 Esta rama (`devin/1795787688-celo-opening`) está enfocada **100% en Celo** (*Agents Open for Business*), sin dependencias ni vistas de Monad en la dApp.
 
 ## 0. Tesis refinada (post-auditoría)
 
-En lugar de premiar acertijos artificiales con un token sin demanda, la capa de Celo convierte la **trazabilidad de ejecución humana** sobre narrativas públicas (fake news, fuentes primarias y omisiones verificables) en **micro-dividendos en stablecoins locales (wARS)**:
+En lugar de premiar acertijos artificiales o actuar como un árbitro subjetivo de "fake news", **HumanSignal** certifica criptográficamente el **origen humano único (cero bots)** sobre narrativas públicas y contexto local, convirtiendo la demanda de agentes IA en **micro-dividendos en stablecoins locales (wARS)**:
 
 1. **Transparencia total en el uso:** cada operador humano convalida explícitamente su ejecución (`consentConfirmed=true` + Self ZK), sin datos personales en servidores ni on-chain.
 2. **Evidencia verificable, cero opiniones:** `POST /celo/narratives/submit` exige URL de la narrativa pública + URL independiente de fuente primaria + contraste objetivo.

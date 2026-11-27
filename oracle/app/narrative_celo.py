@@ -146,7 +146,7 @@ def celo_status():
         dividend_pool["totalRevenueUsdt"] - dividend_pool["distributedUsdt"], 6
     )
     return {
-        "project": "CalchAI Human Narrative Verification & Data-UBI",
+        "project": "HumanSignal — Traceable Human Narrative Signal & Data-UBI on Celo",
         "network": "celo",
         "chainId": CELO_MAINNET_CHAIN_ID,
         "agentWallet": CELO_AGENT_WALLET,
