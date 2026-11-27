@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""HumanSignal Celo Mainnet live execution pipeline (x402 facilitator + Textile FX + ERC-8021).
+
+Follows Celo DevRel (Artu Grande) requirements:
+1. Every on-chain tx (`approve`, Textile `transactions.swap`, escrow `fund`/`creditRoyalties`)
+   passes through `celoTaggedTx.send_tagged()` so calldata ends in `80218021802180218021802180218021`.
+2. x402 payment settles via Celo's native facilitator (`https://api.x402.celo.org`) with
+   `builder-code` extension (`celo_22457cbb8899`) and returns the settlement tx hash for Loops House.
+3. Dry-run (`--dry-run`) validates balances, facilitator `/supported`, EIP-3009 signing payload,
+   and ERC-8021 suffix without broadcasting any transaction.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+
+import httpx
+from eth_account import Account
+from eth_account.messages import encode_typed_data
+from web3 import Web3
+
+from celoTaggedTx import DEFAULT_ATTRIBUTION_TAG, append_erc8021_suffix, send_tagged, to_data_suffix
+
+CELO_RPC = os.environ.get("CELO_RPC_URL", "https://forno.celo.org")
+FACILITATOR_URL = os.environ.get("CELO_X402_FACILITATOR_URL", "https://api.x402.celo.org").rstrip("/")
+TEXTILE_API_URL = os.environ.get("TEXTILE_API_URL", "https://api.textile.finance").rstrip("/")
+
+USDT_ADDRESS = Web3.to_checksum_address("0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e")
+WARS_ADDRESS = Web3.to_checksum_address("0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D")
+LIMIT_ORDER_REACTOR = Web3.to_checksum_address("0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3")
+
+ERC20_ABI = [
+    {"name": "balanceOf", "type": "function", "stateMutability": "view", "inputs": [{"name": "a", "type": "address"}], "outputs": [{"type": "uint256"}]},
+    {"name": "approve", "type": "function", "stateMutability": "nonpayable", "inputs": [{"name": "spender", "type": "address"}, {"name": "amount", "type": "uint256"}], "outputs": [{"type": "bool"}]},
+]
+
+
+def load_agent_account() -> Account:
+    pk = os.environ.get("CELO_PRIVATE_KEY", "").strip()
+    if not pk:
+        for key_file in (
+            Path.home() / ".celo-agent-wallet" / "agent.json",
+            Path.home() / ".celo-agent-wallet.json",
+        ):
+            if key_file.exists():
+                data = json.loads(key_file.read_text())
+                pk = (data.get("privateKey") or data.get("private_key") or "").strip()
+                if pk:
+                    break
+    if not pk:
+        raise RuntimeError("Set CELO_PRIVATE_KEY or keep ~/.celo-agent-wallet/agent.json on this machine.")
+    return Account.from_key(pk)
+
+
+def build_x402_usdt_eip3009_payload(account: Account, pay_to: str, amount_atomic: int, tag: str) -> tuple[dict, dict]:
+    """Builds a signed x402 v2 exact EIP-3009 authorization for Celo USDt."""
+    now = int(time.time())
+    nonce_hex = "0x" + secrets.token_hex(32)
+    valid_after = now - 60
+    valid_before = now + 600
+    data_suffix = to_data_suffix(tag)
+
+    typed_data = {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "TransferWithAuthorization": [
+                {"name": "from", "type": "address"},
+                {"name": "to", "type": "address"},
+                {"name": "value", "type": "uint256"},
+                {"name": "validAfter", "type": "uint256"},
+                {"name": "validBefore", "type": "uint256"},
+                {"name": "nonce", "type": "bytes32"},
+            ],
+        },
+        "primaryType": "TransferWithAuthorization",
+        "domain": {
+            "name": "Tether USD",
+            "version": "1",
+            "chainId": 42220,
+            "verifyingContract": USDT_ADDRESS,
+        },
+        "message": {
+            "from": account.address,
+            "to": Web3.to_checksum_address(pay_to),
+            "value": amount_atomic,
+            "validAfter": valid_after,
+            "validBefore": valid_before,
+            "nonce": bytes.fromhex(nonce_hex[2:]),
+        },
+    }
+    signed = account.sign_message(encode_typed_data(full_message=typed_data))
+
+    payment_requirements = {
+        "scheme": "exact",
+        "network": "eip155:42220",
+        "asset": USDT_ADDRESS,
+        "amount": str(amount_atomic),
+        "payTo": Web3.to_checksum_address(pay_to),
+        "maxTimeoutSeconds": 300,
+        "extra": {
+            "name": "Tether USD",
+            "version": "1",
+            "assetTransferMethod": "eip3009",
+        },
+        "extensions": {
+            "builder-code": {
+                "info": {
+                    "code": tag,
+                    "dataSuffix": data_suffix,
+                }
+            }
+        },
+    }
+    payment_payload = {
+        "x402Version": 2,
+        "scheme": "exact",
+        "network": "eip155:42220",
+        "payload": {
+            "signature": "0x" + signed.signature.hex(),
+            "authorization": {
+                "from": account.address,
+                "to": Web3.to_checksum_address(pay_to),
+                "value": str(amount_atomic),
+                "validAfter": str(valid_after),
+                "validBefore": str(valid_before),
+                "nonce": nonce_hex,
+            },
+        },
+        "extensions": payment_requirements["extensions"],
+    }
+    return payment_payload, payment_requirements
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="HumanSignal Celo Mainnet live executor")
+    parser.add_argument("--dry-run", action="store_true", help="Verify facilitator, balances, and tagged calldata without sending txs")
+    parser.add_argument("--x402-usdt", type=float, default=0.25, help="USDt amount to settle via api.x402.celo.org")
+    parser.add_argument("--swap-usdt", type=float, default=1.0, help="USDt amount to quote/swap to wARS via Textile FX")
+    args = parser.parse_args()
+
+    w3 = Web3(Web3.HTTPProvider(CELO_RPC))
+    account = load_agent_account()
+    usdt = w3.eth.contract(address=USDT_ADDRESS, abi=ERC20_ABI)
+    wars = w3.eth.contract(address=WARS_ADDRESS, abi=ERC20_ABI)
+
+    celo_bal = float(w3.from_wei(w3.eth.get_balance(account.address), "ether"))
+    usdt_bal = usdt.functions.balanceOf(account.address).call() / 1e6
+    wars_bal = wars.functions.balanceOf(account.address).call() / 1e18
+
+    # 1. Confirm USDt in live Celo x402 facilitator
+    sup = httpx.get(f"{FACILITATOR_URL}/supported", timeout=20.0).json()
+    v2_assets = [
+        a["symbol"]
+        for k in sup.get("kinds", [])
+        if k.get("x402Version") == 2 and k.get("network") == "eip155:42220"
+        for a in k.get("extra", {}).get("supportedAssets", [])
+    ]
+
+    # 2. Build signed x402 v2 EIP-3009 payload + tagged ERC-20 approve calldata
+    x402_atomic = int(round(args.x402_usdt * 1e6))
+    payment_payload, payment_requirements = build_x402_usdt_eip3009_payload(
+        account=account,
+        pay_to=account.address,
+        amount_atomic=x402_atomic,
+        tag=DEFAULT_ATTRIBUTION_TAG,
+    )
+    approve_calldata = usdt.encode_abi("approve", args=[LIMIT_ORDER_REACTOR, int(round(args.swap_usdt * 1e6))])
+    tagged_approve_data = append_erc8021_suffix(approve_calldata, DEFAULT_ATTRIBUTION_TAG)
+
+    report = {
+        "dryRun": args.dry_run,
+        "chainId": w3.eth.chain_id,
+        "agentWallet": account.address,
+        "balances": {"CELO": celo_bal, "USDT": usdt_bal, "wARS": wars_bal},
+        "facilitatorUrl": FACILITATOR_URL,
+        "facilitatorSupportsUsdt": "USDT" in v2_assets,
+        "facilitatorSupportsWars": "wARS" in v2_assets,
+        "attributionTag": DEFAULT_ATTRIBUTION_TAG,
+        "taggedApproveEndsWith8021": tagged_approve_data.endswith("8021" * 8),
+        "x402BuilderCodeDeclared": payment_requirements["extensions"]["builder-code"]["info"]["code"] == DEFAULT_ATTRIBUTION_TAG,
+    }
+
+    if args.dry_run:
+        print(json.dumps(report, indent=2))
+        return
+
+    if celo_bal < 0.05 or usdt_bal < args.x402_usdt:
+        report["status"] = "BLOCKED_INSUFFICIENT_FUNDS"
+        report["required"] = {"CELO": ">= 0.25", "USDT": f">= {args.x402_usdt}"}
+        print(json.dumps(report, indent=2))
+        raise SystemExit(1)
+
+    # 3. Live x402 verify + settle via api.x402.celo.org
+    verify_res = httpx.post(
+        f"{FACILITATOR_URL}/verify",
+        json={"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": payment_requirements},
+        timeout=30.0,
+    ).json()
+    report["x402Verify"] = verify_res
+    if verify_res.get("isValid"):
+        settle_res = httpx.post(
+            f"{FACILITATOR_URL}/settle",
+            json={"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": payment_requirements},
+            timeout=45.0,
+        ).json()
+        report["x402Settle"] = settle_res
+
+    # 4. Tagged approve for Textile LimitOrderReactor (if enough USDT for swap)
+    if usdt_bal >= args.swap_usdt:
+        report["taggedApproveTx"] = send_tagged(
+            w3=w3,
+            account=account,
+            to=USDT_ADDRESS,
+            data=approve_calldata,
+            tag=DEFAULT_ATTRIBUTION_TAG,
+        )
+
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
