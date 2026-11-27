@@ -123,8 +123,7 @@ def build_x402_usdt_eip3009_payload(account: Account, pay_to: str, amount_atomic
     }
     payment_payload = {
         "x402Version": 2,
-        "scheme": "exact",
-        "network": "eip155:42220",
+        "accepted": payment_requirements,
         "payload": {
             "signature": "0x" + signed.signature.hex(),
             "authorization": {

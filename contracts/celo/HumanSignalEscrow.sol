@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "./ISelfAgentRegistry.sol";
 
 /// @title HumanSignalEscrow - Pay-on-Query pull-claim royalty escrow in wARS on Celo.
@@ -15,7 +16,7 @@ import "./ISelfAgentRegistry.sol";
 ///         3. Each verified human withdraws accumulated wARS whenever they choose via `claim(agentId)`,
 ///            gated on-chain by Self Agent ID (ERC-8004 + fresh Proof-of-Human).
 ///         4. Emits epoch/query hashes without exposing raw humanNullifier inside IPFS documents.
-contract HumanSignalEscrow is Ownable2Step {
+contract HumanSignalEscrow is Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     IERC20 public immutable payoutToken;
@@ -79,7 +80,7 @@ contract HumanSignalEscrow is Ownable2Step {
     }
 
     /// @notice Funds the escrow with wARS (e.g. after Textile FX USDt -> wARS batch conversion).
-    function fund(uint256 amount) external {
+    function fund(uint256 amount) external nonReentrant {
         if (amount == 0) revert InvalidAmount();
         payoutToken.safeTransferFrom(msg.sender, address(this), amount);
         emit EscrowFunded(msg.sender, amount);
@@ -121,7 +122,7 @@ contract HumanSignalEscrow is Ownable2Step {
     }
 
     /// @notice Pull-claim accumulated wARS royalties directly to the verified human's wallet.
-    function claim(uint256 agentId) external {
+    function claim(uint256 agentId) external nonReentrant {
         if (!requireSelfProof || address(selfRegistry) == address(0)) {
             revert SelfRegistryNotConfigured();
         }

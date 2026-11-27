@@ -182,7 +182,8 @@ def _settle_x402_via_facilitator(payment_header: str, payment_requirements: dict
 
 def _save_narrative_state() -> None:
     try:
-        NARRATIVE_STATE_FILE.write_text(
+        tmp_path = NARRATIVE_STATE_FILE.with_suffix(".tmp")
+        tmp_path.write_text(
             json.dumps(
                 {
                     "narratives": narratives,
@@ -193,6 +194,7 @@ def _save_narrative_state() -> None:
                 indent=2,
             )
         )
+        os.replace(tmp_path, NARRATIVE_STATE_FILE)
     except OSError:
         pass
 
@@ -454,6 +456,17 @@ def endorse_signal(cid: str, body: SignalEndorsement):
         )
     if nullifier in record["endorserNullifiers"]:
         return JSONResponse({"error": "humanNullifier already endorsed this signal"}, status_code=409)
+    # Anti-collusion ring guard: block reciprocal endorsements (A<->B) within the same epoch
+    for other in narratives.values():
+        if (
+            other.get("epochId") == record.get("epochId")
+            and other.get("authorNullifier") == nullifier
+            and record["authorNullifier"] in other.get("endorserNullifiers", [])
+        ):
+            return JSONResponse(
+                {"error": "anti-collusion: reciprocal endorsement ring blocked in same epoch"},
+                status_code=409,
+            )
     if len(body.verificationNote.strip()) < 15:
         return JSONResponse({"error": "verificationNote (>=15 chars) required"}, status_code=400)
 
@@ -482,7 +495,12 @@ def challenge_signal(cid: str, body: SignalChallenge):
             {"error": "counterSourceUrl (http/https) and reason (>=20 chars) required"},
             status_code=400,
         )
-    nullifier = body.humanNullifier.strip()
+    if body.agentId <= 0 or not body.humanNullifier.strip():
+        return JSONResponse({"error": "Self Agent ID and humanNullifier required"}, status_code=400)
+    ok_self, self_err, onchain_nullifier = _verify_self_agent_onchain(body.agentId, body.user)
+    if not ok_self:
+        return JSONResponse({"error": self_err}, status_code=403)
+    nullifier = onchain_nullifier or body.humanNullifier.strip()
     if not nullifier or nullifier == record["authorNullifier"]:
         return JSONResponse({"error": "independent humanNullifier required to challenge"}, status_code=409)
 

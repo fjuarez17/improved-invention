@@ -124,6 +124,38 @@ def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(ce
     assert ok1.status_code == 200
     assert ok1.json()["status"] == "ELIGIBLE"
 
+    # 3b. Reciprocal collusion ring (Alice endorses Bob after Bob endorsed Alice in same epoch) -> 409
+    bob_sig = celo_client.post(
+        "/celo/signals/submit",
+        json={
+            "user": BOB.address,
+            "agentId": 201,
+            "humanNullifier": "nullifier-human-bob",
+            "consentConfirmed": True,
+            "signalType": "source_contrast",
+            "topic": "energia",
+            "region": "AR-CBA",
+            "claimSummary": "Cuadro tarifario electrico Cordoba noviembre",
+            "claimUrl": "https://example.org/energia-cba",
+            "primarySourceUrl": "https://www.enre.gov.ar/web/web.nsf/home",
+            "omissionOrContrast": "Contraste documental del cuadro tarifario electrico provincial contra resolucion vigente.",
+            "verdictType": "omission",
+        },
+    )
+    assert bob_sig.status_code == 200
+    collusion = celo_client.post(
+        f"/celo/signals/{bob_sig.json()['cid']}/endorse",
+        json={
+            "user": ALICE.address,
+            "agentId": 101,
+            "humanNullifier": "nullifier-human-alice",
+            "consentConfirmed": True,
+            "verificationNote": "Intento de validacion reciproca en la misma epoca.",
+        },
+    )
+    assert collusion.status_code == 409
+    assert "reciprocal" in collusion.json()["error"].lower()
+
     ch2 = celo_client.post(
         f"/celo/signals/{cid2}/challenge",
         json={
