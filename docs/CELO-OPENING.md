@@ -1,6 +1,6 @@
-# Apertura de CalchAI a Celo — Motor de Verificación Narrativa Humana & Data-UBI (wARS)
+# CalchAI en Celo — Motor de Verificación Narrativa Humana & Data-UBI (wARS)
 
-Este documento describe la arquitectura **separada para Celo** (*Agents Open for Business*), diseñada sin modificar los contratos, despliegues ni flujos existentes de Monad Testnet.
+Esta rama (`devin/1795787688-celo-opening`) está enfocada **100% en Celo** (*Agents Open for Business*), sin dependencias ni vistas de Monad en la dApp.
 
 ## 0. Tesis refinada (post-auditoría)
 
