@@ -68,10 +68,33 @@ def test_celo_status_and_pii_warning_without_exposing_raw_nullifier(celo_client)
     assert len(data["piiWarnings"]) >= 2
 
 
+def test_originality_filter_blocks_llm_boilerplate_and_near_duplicates(celo_client):
+    llm_slop = _valid_signal(topic="energia")
+    llm_slop["omissionOrContrast"] = (
+        "En conclusión, es importante destacar que las tarifas podrían subir o bajar según el contexto."
+    )
+    assert celo_client.post("/celo/signals/submit", json=llm_slop).status_code == 422
+
+    first = celo_client.post("/celo/signals/submit", json=_valid_signal(topic="tarifas", summary_suffix="1"))
+    assert first.status_code == 200
+
+    near_copy = _valid_signal(topic="tarifas", summary_suffix="2")
+    near_copy["omissionOrContrast"] = (
+        "La resolución oficial publicada en el Boletín Oficial muestra un ajuste del 18% "
+        "para usuarios N1 y mantiene sin cambios el bloque N2 hoy."
+    )
+    assert celo_client.post("/celo/signals/submit", json=near_copy).status_code == 422
+
+
 def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(celo_client):
-    # 1. Alice submits two signals: topic="tarifas" and topic="transporte"
+    # 1. Alice submits two DISTINCT signals: topic="tarifas" and topic="transporte"
     s1 = celo_client.post("/celo/signals/submit", json=_valid_signal(topic="tarifas", summary_suffix="A"))
-    s2 = celo_client.post("/celo/signals/submit", json=_valid_signal(topic="transporte", summary_suffix="B"))
+    sig2 = _valid_signal(topic="transporte", summary_suffix="B")
+    sig2["omissionOrContrast"] = (
+        "En la terminal de colectivos del corredor norte los tiempos de espera pasaron de 8 a 22 minutos "
+        "tras el recorte de frecuencias nocturnas publicado por la secretaría."
+    )
+    s2 = celo_client.post("/celo/signals/submit", json=sig2)
     cid1, cid2 = s1.json()["cid"], s2.json()["cid"]
 
     # 2. Anti-Sybil: Alice cannot self-endorse from a second wallet

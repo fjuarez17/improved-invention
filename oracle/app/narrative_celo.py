@@ -204,17 +204,63 @@ def _load_narrative_state() -> None:
 _load_narrative_state()
 
 
+GENERIC_LLM_PHRASES = (
+    "en conclusión, es importante destacar",
+    "como modelo de lenguaje",
+    "as an ai language model",
+    "in conclusion, it is important to note",
+    "en resumen, podemos concluir que",
+)
+
+
+def _word_shingles(text: str, k: int = 3) -> set[tuple[str, ...]]:
+    words = re.findall(r"[a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]+", text.lower())
+    if len(words) < k:
+        return {tuple(words)} if words else set()
+    return {tuple(words[i : i + k]) for i in range(len(words) - k + 1)}
+
+
+def check_originality(text: str) -> tuple[bool, str]:
+    """Rejects generic LLM boilerplate and near-duplicate copies of existing signals."""
+    lowered = text.lower()
+    for phrase in GENERIC_LLM_PHRASES:
+        if phrase in lowered:
+            return False, f"generic LLM boilerplate detected ('{phrase}')"
+    cand = _word_shingles(text)
+    if not cand:
+        return False, "content lacks meaningful tokens"
+    for existing in narratives.values():
+        prev = _word_shingles(existing.get("omissionOrContrast", ""))
+        if not prev:
+            continue
+        jaccard = len(cand & prev) / max(1, len(cand | prev))
+        if jaccard >= 0.72:
+            return False, f"near-duplicate of existing signal {existing['cid']} (similarity {jaccard:.2f})"
+    return True, ""
+
+
+def _relevance_score(signal: dict, query_text: str) -> float:
+    q_tokens = set(re.findall(r"[a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]{3,}", query_text.lower()))
+    if not q_tokens:
+        return 1.0
+    haystack = " ".join([signal["topic"], signal["claimSummary"], signal["omissionOrContrast"]]).lower()
+    s_tokens = set(re.findall(r"[a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]{3,}", haystack))
+    return len(q_tokens & s_tokens) / len(q_tokens)
+
+
 def _eligible_signals(topic: str | None = None, region: str | None = None) -> list[dict]:
-    items = []
+    scored: list[tuple[float, dict]] = []
     for n in narratives.values():
         if n["status"] not in ("ELIGIBLE", "MONETIZED"):
             continue
-        if topic and topic.lower() not in n["topic"].lower() and topic.lower() not in n["claimSummary"].lower():
-            continue
         if region and region.lower() not in n["region"].lower():
             continue
-        items.append(n)
-    return items
+        score = _relevance_score(n, topic) if topic else 1.0
+        if topic and score <= 0.0:
+            continue
+        scored.append((score, n))
+    scored.sort(key=lambda pair: (-pair[0], -pair[1]["createdAt"]))
+    return [item for _, item in scored]
 
 
 class SignalSubmission(BaseModel):
@@ -310,6 +356,10 @@ def submit_signal(body: SignalSubmission):
             {"error": "claimSummary (>=20 chars) and structured content (>=40 chars) required"},
             status_code=400,
         )
+
+    is_original, orig_err = check_originality(body.omissionOrContrast.strip())
+    if not is_original:
+        return JSONResponse({"error": f"originality filter rejected signal: {orig_err}"}, status_code=422)
 
     pii_warnings = detect_pii_warnings(f"{body.claimSummary} {body.omissionOrContrast}")
     epoch_id = current_epoch_id()
