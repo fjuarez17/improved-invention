@@ -38,11 +38,51 @@ TOKEN_ABI = json.loads(
 ]"""
 )
 
+DISTRIBUTOR_ABI = json.loads(
+    """[
+ {"inputs":[{"name":"user","type":"address"},{"name":"agentId","type":"uint256"},{"name":"amount","type":"uint256"},{"name":"reasoningCid","type":"string"}],"name":"distributeReward","outputs":[],"stateMutability":"nonpayable","type":"function"},
+ {"inputs":[],"name":"oracleAddress","outputs":[{"type":"address"}],"stateMutability":"view","type":"function"},
+ {"inputs":[],"name":"requireSelfProof","outputs":[{"type":"bool"}],"stateMutability":"view","type":"function"},
+ {"inputs":[{"type":"bytes32"}],"name":"rewardedReasoning","outputs":[{"type":"bool"}],"stateMutability":"view","type":"function"}
+]"""
+)
+
+NETWORK_PRESETS = {
+    "monadTestnet": {
+        "chainId": 10143,
+        "rpcUrl": "https://testnet-rpc.monad.xyz/",
+        "explorer": "https://testnet.monadexplorer.com",
+        "gasSymbol": "MON",
+        "selfRegistry": None,
+    },
+    "celoSepolia": {
+        "chainId": 11142220,
+        "rpcUrl": "https://forno.celo-sepolia.celo-testnet.org",
+        "explorer": "https://celo-sepolia.blockscout.com",
+        "gasSymbol": "CELO",
+        "selfRegistry": "0x043DaCac8b0771DD5b444bCC88f2f8BBDBEdd379",
+    },
+    "celo": {
+        "chainId": 42220,
+        "rpcUrl": "https://forno.celo.org",
+        "explorer": "https://celoscan.io",
+        "gasSymbol": "CELO",
+        "selfRegistry": "0xaC3DF9ABf80d0F5c020C06B04Cced27763355944",
+    },
+}
+
+NETWORK = os.environ.get("ORACLE_NETWORK", "monadTestnet")
+_PRESET = NETWORK_PRESETS.get(NETWORK, NETWORK_PRESETS["monadTestnet"])
+
 TOKEN_ADDRESS = os.environ.get("TOKEN_ADDRESS", "0x3721E5c3162FEA106ddC42baBAcEF09664EF625F")
 VESTING_ADDRESS = os.environ.get("VESTING_ADDRESS", "0xe5b63EE0BF037a0535E7f13a406019b3b7D5DF9A")
-RPC_URL = os.environ.get("MONAD_RPC_URL", "https://testnet-rpc.monad.xyz/")
-EXPLORER = "https://testnet.monadexplorer.com"
-CHAIN_ID = 10143
+CELO_DISTRIBUTOR_ADDRESS = os.environ.get("CELO_DISTRIBUTOR_ADDRESS", "").strip()
+SELF_REGISTRY_ADDRESS = os.environ.get("SELF_REGISTRY_ADDRESS") or _PRESET["selfRegistry"]
+PAYOUT_DECIMALS = int(os.environ.get("PAYOUT_DECIMALS", "18"))
+RPC_URL = os.environ.get("RPC_URL") or os.environ.get("MONAD_RPC_URL") or _PRESET["rpcUrl"]
+EXPLORER = os.environ.get("EXPLORER_URL") or _PRESET["explorer"]
+CHAIN_ID = int(os.environ.get("CHAIN_ID", str(_PRESET["chainId"])))
+GAS_SYMBOL = _PRESET["gasSymbol"]
 
 # Public-demo guardrails: one reward per wallet per cooldown, and a daily emission budget.
 COOLDOWN_SECONDS = int(os.environ.get("ORACLE_COOLDOWN_SECONDS", "120"))
@@ -66,6 +106,11 @@ ALLOWED_ORIGINS = [
 
 w3 = Web3(Web3.HTTPProvider(RPC_URL))
 token = w3.eth.contract(address=Web3.to_checksum_address(TOKEN_ADDRESS), abi=TOKEN_ABI)
+distributor = (
+    w3.eth.contract(address=Web3.to_checksum_address(CELO_DISTRIBUTOR_ADDRESS), abi=DISTRIBUTOR_ABI)
+    if CELO_DISTRIBUTOR_ADDRESS
+    else None
+)
 
 
 def oracle_account():
@@ -167,6 +212,7 @@ class Evaluation(BaseModel):
     answer: str | None = None
     nonce: int | None = None
     signature: str | None = None
+    agentId: int | None = None
 
 
 @app.get("/health")
@@ -176,8 +222,9 @@ def health():
     except RuntimeError:
         account = None
 
+    settlement_contract = distributor if distributor is not None else token
     try:
-        on_chain_oracle = token.functions.oracleAddress().call()
+        on_chain_oracle = settlement_contract.functions.oracleAddress().call()
         rpc_connected = True
     except Exception:
         on_chain_oracle = None
@@ -191,13 +238,19 @@ def health():
             pass
 
     return {
+        "network": NETWORK,
+        "settlementMode": "celo-distributor" if distributor is not None else "monad-mint",
         "oracle": account.address if account is not None else None,
         "oracleConfigured": account is not None,
         "onChainOracle": on_chain_oracle,
         "rpcConnected": rpc_connected,
         "token": TOKEN_ADDRESS,
         "vesting": VESTING_ADDRESS,
+        "distributor": CELO_DISTRIBUTOR_ADDRESS or None,
+        "selfRegistry": SELF_REGISTRY_ADDRESS,
         "chainId": CHAIN_ID,
+        "gasSymbol": GAS_SYMBOL,
+        "gasBalance": gas_balance,
         "gasBalanceMon": gas_balance,
         "dailyBudgetCogn": DAILY_BUDGET_COGN,
         "spentTodayCogn": spent_today["amount"],
@@ -313,7 +366,8 @@ def evaluate(body: Evaluation):
         # The CID depends only on the trace, so an already-paid trace must be rejected as a
         # duplicate before any rate limit: a 429 would suggest it becomes claimable later.
         cid, pinned = pin_trace(body.reasoning)
-        if token.functions.rewardedReasoning(Web3.keccak(text=cid)).call():
+        settlement_contract = distributor if distributor is not None else token
+        if settlement_contract.functions.rewardedReasoning(Web3.keccak(text=cid)).call():
             return JSONResponse(
                 {
                     "rewarded": False,
@@ -341,9 +395,17 @@ def evaluate(body: Evaluation):
             )
 
         account = oracle_account()
-        tx = token.functions.mintCognitiveReward(
-            user, w3.to_wei(amount, "ether"), cid
-        ).build_transaction(
+        raw_amount = int(round(amount * (10**PAYOUT_DECIMALS)))
+        if distributor is not None:
+            if body.agentId is None:
+                return JSONResponse(
+                    {"error": "Self Agent ID (agentId) is required for Celo distributor settlement"},
+                    status_code=400,
+                )
+            fn = distributor.functions.distributeReward(user, body.agentId, raw_amount, cid)
+        else:
+            fn = token.functions.mintCognitiveReward(user, w3.to_wei(amount, "ether"), cid)
+        tx = fn.build_transaction(
             {
                 "from": account.address,
                 "nonce": w3.eth.get_transaction_count(account.address),

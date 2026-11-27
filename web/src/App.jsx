@@ -1,20 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BrowserProvider, Contract, JsonRpcProvider, formatEther } from "ethers";
 import {
-  EXPLORER,
-  MONAD_TESTNET,
+  CELO_DISTRIBUTOR_ABI,
+  NETWORKS,
   ORACLE_API,
   TOKEN_ABI,
-  TOKEN_ADDRESS,
   VESTING_ABI,
-  VESTING_ADDRESS,
+  resolveInitialNetwork,
 } from "./config";
 import "./App.css";
 
-const readProvider = new JsonRpcProvider(MONAD_TESTNET.rpcUrls[0], MONAD_TESTNET.chainId, {
-  batchMaxCount: 1,
-  staticNetwork: true,
-});
 const LOG_CHUNK = 100;
 const LOG_LOOKBACK = 2000;
 
@@ -46,8 +41,13 @@ function Stat({ label, value, sub }) {
 }
 
 export default function App() {
+  const [networkKey, setNetworkKey] = useState(resolveInitialNetwork);
+  const net = NETWORKS[networkKey];
+  const explorer = net.blockExplorerUrls[0];
+
   const [account, setAccount] = useState(null);
   const [stats, setStats] = useState(null);
+  const [celoVault, setCeloVault] = useState(null);
   const [balance, setBalance] = useState(null);
   const [schedules, setSchedules] = useState([]);
   const [rewards, setRewards] = useState([]);
@@ -55,15 +55,46 @@ export default function App() {
   const [problems, setProblems] = useState([]);
   const [problemId, setProblemId] = useState("");
   const [answer, setAnswer] = useState("");
+  const [agentId, setAgentId] = useState("");
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [pendingOwner, setPendingOwner] = useState(null);
 
-  const token = new Contract(TOKEN_ADDRESS, TOKEN_ABI, readProvider);
-  const vesting = new Contract(VESTING_ADDRESS, VESTING_ABI, readProvider);
+  const readProvider = useMemo(
+    () =>
+      new JsonRpcProvider(net.rpcUrls[0], net.chainId, {
+        batchMaxCount: 1,
+        staticNetwork: true,
+      }),
+    [net],
+  );
+
+  const token = useMemo(
+    () => (net.tokenAddress ? new Contract(net.tokenAddress, TOKEN_ABI, readProvider) : null),
+    [net.tokenAddress, readProvider],
+  );
+  const vesting = useMemo(
+    () => (net.vestingAddress ? new Contract(net.vestingAddress, VESTING_ABI, readProvider) : null),
+    [net.vestingAddress, readProvider],
+  );
+  const distributor = useMemo(
+    () =>
+      net.distributorAddress
+        ? new Contract(net.distributorAddress, CELO_DISTRIBUTOR_ABI, readProvider)
+        : null,
+    [net.distributorAddress, readProvider],
+  );
 
   const loadStats = useCallback(async () => {
+    if (!token || !vesting) {
+      setStats(null);
+      setSchedules([]);
+      setPendingOwner(null);
+      setCeloVault(null);
+      return;
+    }
+
     const [maxSupply, totalSupply, mining, mined, oracle, maxReward] = await sequential([
       () => token.MAX_SUPPLY(),
       () => token.totalSupply(),
@@ -86,9 +117,24 @@ export default function App() {
       list.push({ id, s, vested, releasable });
     }
     setSchedules(list);
-  }, []);
+
+    if (distributor) {
+      const [available, distributed, requireSelf] = await sequential([
+        () => distributor.availableBalance(),
+        () => distributor.totalDistributed(),
+        () => distributor.requireSelfProof(),
+      ]);
+      setCeloVault({ available, distributed, requireSelf });
+    } else {
+      setCeloVault(null);
+    }
+  }, [token, vesting, distributor]);
 
   const loadRewards = useCallback(async () => {
+    if (!token) {
+      setRewards([]);
+      return;
+    }
     const latest = await readProvider.getBlockNumber();
     const filter = token.filters.CognitiveRewardMinted();
     const found = [];
@@ -101,7 +147,7 @@ export default function App() {
       }
     }
     setRewards(found.slice(0, 8));
-  }, []);
+  }, [readProvider, token]);
 
   useEffect(() => {
     fetch(`${ORACLE_API}/problems`)
@@ -111,34 +157,72 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setError(null);
+    setResult(null);
     loadStats().catch((e) => setError(e.message));
     loadRewards().catch(() => {});
     const timer = setInterval(() => loadStats().catch(() => {}), 15000);
     return () => clearInterval(timer);
   }, [loadStats, loadRewards]);
 
-  const loadBalance = useCallback(async (address) => {
-    setBalance(await token.balanceOf(address));
-  }, []);
+  const loadBalance = useCallback(
+    async (address) => {
+      if (!token) {
+        setBalance(null);
+        return;
+      }
+      setBalance(await token.balanceOf(address));
+    },
+    [token],
+  );
+
+  useEffect(() => {
+    if (account) loadBalance(account).catch(() => setBalance(null));
+  }, [account, loadBalance]);
+
+  async function switchNetwork(targetKey) {
+    setNetworkKey(targetKey);
+    const target = NETWORKS[targetKey];
+    if (window.ethereum && account) {
+      const provider = new BrowserProvider(window.ethereum);
+      try {
+        await provider.send("wallet_switchEthereumChain", [{ chainId: target.chainIdHex }]);
+      } catch {
+        try {
+          await provider.send("wallet_addEthereumChain", [
+            {
+              chainId: target.chainIdHex,
+              chainName: target.chainName,
+              nativeCurrency: target.nativeCurrency,
+              rpcUrls: target.rpcUrls,
+              blockExplorerUrls: target.blockExplorerUrls,
+            },
+          ]);
+        } catch {
+          // User can switch manually in wallet
+        }
+      }
+    }
+  }
 
   async function connect() {
     setError(null);
     if (!window.ethereum) {
-      setError("Instala MetaMask para conectar tu wallet.");
+      setError("Instala MetaMask (o Valora / MiniPay en Celo) para conectar tu wallet.");
       return;
     }
     const provider = new BrowserProvider(window.ethereum);
     const [address] = await provider.send("eth_requestAccounts", []);
     try {
-      await provider.send("wallet_switchEthereumChain", [{ chainId: MONAD_TESTNET.chainIdHex }]);
+      await provider.send("wallet_switchEthereumChain", [{ chainId: net.chainIdHex }]);
     } catch {
       await provider.send("wallet_addEthereumChain", [
         {
-          chainId: MONAD_TESTNET.chainIdHex,
-          chainName: MONAD_TESTNET.chainName,
-          nativeCurrency: MONAD_TESTNET.nativeCurrency,
-          rpcUrls: MONAD_TESTNET.rpcUrls,
-          blockExplorerUrls: MONAD_TESTNET.blockExplorerUrls,
+          chainId: net.chainIdHex,
+          chainName: net.chainName,
+          nativeCurrency: net.nativeCurrency,
+          rpcUrls: net.rpcUrls,
+          blockExplorerUrls: net.blockExplorerUrls,
         },
       ]);
     }
@@ -152,8 +236,6 @@ export default function App() {
     setError(null);
     setResult(null);
     try {
-      // The wallet signs the trace before it is worth anything: the oracle rewards the
-      // author, not whoever pastes the text into the form.
       const claim = await (
         await fetch(`${ORACLE_API}/claim-payload`, {
           method: "POST",
@@ -180,11 +262,16 @@ export default function App() {
           signature,
           problemId: problemId || null,
           answer: problemId ? answer : null,
+          agentId: net.isCelo && agentId.trim() !== "" ? Number(agentId) : null,
         }),
       });
       const data = await res.json();
       if (res.status === 409 && data.cid) {
-        setResult({ ...data, reason: "Esta traza ya fue recompensada on-chain (CID duplicado): edita el razonamiento para generar uno nuevo." });
+        setResult({
+          ...data,
+          reason:
+            "Esta traza ya fue recompensada on-chain (CID duplicado): edita el razonamiento para generar uno nuevo.",
+        });
         return;
       }
       if (!res.ok) {
@@ -203,11 +290,12 @@ export default function App() {
   }
 
   async function acceptOwnership() {
+    if (!net.tokenAddress || !net.vestingAddress) return;
     setError(null);
     try {
       const signer = await new BrowserProvider(window.ethereum).getSigner();
-      await (await new Contract(TOKEN_ADDRESS, TOKEN_ABI, signer).acceptOwnership()).wait();
-      await (await new Contract(VESTING_ADDRESS, VESTING_ABI, signer).acceptOwnership()).wait();
+      await (await new Contract(net.tokenAddress, TOKEN_ABI, signer).acceptOwnership()).wait();
+      await (await new Contract(net.vestingAddress, VESTING_ABI, signer).acceptOwnership()).wait();
       await loadStats();
     } catch (e) {
       setError(`No se pudo aceptar el ownership: ${e.shortMessage || e.message}`);
@@ -215,8 +303,9 @@ export default function App() {
   }
 
   async function claim(id) {
+    if (!net.vestingAddress) return;
     const provider = new BrowserProvider(window.ethereum);
-    const contract = new Contract(VESTING_ADDRESS, VESTING_ABI, await provider.getSigner());
+    const contract = new Contract(net.vestingAddress, VESTING_ABI, await provider.getSigner());
     await (await contract.release(id)).wait();
     await loadStats();
   }
@@ -230,14 +319,73 @@ export default function App() {
           <h1>
             CalchAI <span>$COGN</span>
           </h1>
-          <p className="tagline">Proof of Reasoning · mercado descentralizado de datos de razonamiento · Monad Testnet</p>
+          <p className="tagline">
+            Proof of Reasoning · {net.label}
+            {net.isCelo ? " · Self Agent ID (ERC-8004) + Stablecoin Corridors" : " · Monad MVP"}
+          </p>
         </div>
-        <button className="primary" onClick={connect}>
-          {account ? short(account) : "Conectar wallet"}
-        </button>
+        <div className="header-actions">
+          <div className="net-switch" role="group" aria-label="Selector de red">
+            {Object.values(NETWORKS).map((n) => (
+              <button
+                key={n.key}
+                type="button"
+                className={n.key === networkKey ? "net-btn active" : "net-btn"}
+                onClick={() => switchNetwork(n.key)}
+              >
+                {n.shortLabel}
+              </button>
+            ))}
+          </div>
+          <button className="primary" onClick={connect}>
+            {account ? short(account) : "Conectar wallet"}
+          </button>
+        </div>
       </header>
 
       {error && <div className="error">{error}</div>}
+
+      {net.isCelo && (
+        <section className="panel celo-panel">
+          <h2>Apertura a Celo · Agents Open for Business</h2>
+          <p className="hint">
+            Despliegue separado de Monad. Combina <strong>Self Agent ID (ERC-8004 + Proof-of-Human ZK)</strong> para
+            frenar granjas Sybil por humano único y <strong>CeloCognitiveDistributor</strong> para liquidar en{" "}
+            <strong>{net.payoutSymbol}</strong> desde tesorería prefondeada (sin insolvencia).
+          </p>
+          <div className="celo-meta">
+            <span>
+              Chain ID: <strong>{net.chainId}</strong>
+            </span>
+            <span>
+              Self Registry:{" "}
+              <a
+                href={`${explorer}/address/${net.selfRegistryAddress}`}
+                target="_blank"
+                rel="noreferrer"
+                className="mono"
+              >
+                {short(net.selfRegistryAddress)} ↗
+              </a>
+            </span>
+            <span>
+              Estado:{" "}
+              <strong>
+                {net.tokenAddress
+                  ? "Desplegado en Celo"
+                  : "Listo para deploy (npm run deploy:celo:sepolia / deploy:celo)"}
+              </strong>
+            </span>
+          </div>
+          {celoVault && (
+            <div className="celo-meta" style={{ marginTop: 8 }}>
+              <span>Tesorería disponible: {fmt(celoVault.available, 2)}</span>
+              <span>Distribuido: {fmt(celoVault.distributed, 2)}</span>
+              <span>Self ZK obligatorio: {celoVault.requireSelf ? "Sí" : "No"}</span>
+            </div>
+          )}
+        </section>
+      )}
 
       {account && pendingOwner && account.toLowerCase() === pendingOwner.toLowerCase() && (
         <div className="result warn">
@@ -250,16 +398,32 @@ export default function App() {
       )}
 
       <section className="grid">
-        <Stat label="Hard cap" value={stats ? `${fmt(stats.maxSupply, 0)} COGN` : "…"} sub="inmutable en el contrato" />
-        <Stat label="Supply actual" value={stats ? `${fmt(stats.totalSupply, 0)} COGN` : "…"} sub="600M TGE + minado" />
+        <Stat
+          label="Hard cap"
+          value={stats ? `${fmt(stats.maxSupply, 0)} COGN` : net.tokenAddress ? "…" : "1,000,000,000 COGN"}
+          sub="inmutable en el contrato"
+        />
+        <Stat
+          label="Supply actual"
+          value={stats ? `${fmt(stats.totalSupply, 0)} COGN` : net.tokenAddress ? "…" : "Sin desplegar aún"}
+          sub={net.isCelo ? "aislado de Monad" : "600M TGE + minado"}
+        />
         <Stat
           label="Minería cognitiva"
-          value={stats ? `${fmt(stats.mined, 2)} / ${fmt(stats.mining, 0)}` : "…"}
-          sub="sólo se emite con razonamiento validado"
+          value={stats ? `${fmt(stats.mined, 2)} / ${fmt(stats.mining, 0)}` : net.tokenAddress ? "…" : "0 / 400,000,000"}
+          sub={net.isCelo ? "validado con Self ZK + CID" : "sólo se emite con razonamiento validado"}
         />
         <Stat
           label="Tu balance"
-          value={balance !== null ? `${fmt(balance, 4)} COGN` : account ? "…" : "conecta tu wallet"}
+          value={
+            balance !== null
+              ? `${fmt(balance, 4)} COGN`
+              : account
+                ? net.tokenAddress
+                  ? "…"
+                  : "—"
+                : "conecta tu wallet"
+          }
         />
       </section>
 
@@ -269,14 +433,20 @@ export default function App() {
       </div>
 
       <section className="panel">
-        <h2>1 · Gana $COGN razonando</h2>
+        <h2>1 · Gana recompensas razonando ({net.shortLabel})</h2>
         <p className="hint">
-          Firmas la traza con tu wallet (EIP-712, sin gas) y el oráculo sólo recompensa a quien firma. Ninguna otra
-          wallet puede emitir: oráculo on-chain{" "}
-          <a href={`${EXPLORER}/address/${stats?.oracle ?? ""}`} target="_blank" rel="noreferrer">
-            {stats ? short(stats.oracle) : "…"}
-          </a>
-          . Resolver un problema con respuesta verificable paga hasta 10× más que una traza libre.
+          Firmas la traza con tu wallet (EIP-712, sin gas) y el oráculo sólo recompensa a quien firma.
+          {stats?.oracle && (
+            <>
+              {" "}
+              Oráculo on-chain:{" "}
+              <a href={`${explorer}/address/${stats.oracle}`} target="_blank" rel="noreferrer">
+                {short(stats.oracle)}
+              </a>
+              .
+            </>
+          )}{" "}
+          Resolver un problema con respuesta verificable paga hasta 10× más que una traza libre.
         </p>
         <div className="problem-row">
           <select value={problemId} onChange={(e) => setProblemId(e.target.value)}>
@@ -294,17 +464,26 @@ export default function App() {
               placeholder="Respuesta final (se verifica)"
             />
           )}
+          {net.isCelo && (
+            <input
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              placeholder="Self Agent ID (ERC-8004, ej. 9822)"
+            />
+          )}
         </div>
         <textarea rows={10} value={reasoning} onChange={(e) => setReasoning(e.target.value)} />
         <button className="primary" onClick={submitReasoning} disabled={busy}>
-          {busy ? "Evaluando razonamiento…" : "Enviar al oráculo"}
+          {busy ? "Evaluando razonamiento…" : `Enviar al oráculo (${net.shortLabel})`}
         </button>
 
         {result && (
           <div className={result.rewarded ? "result ok" : "result warn"}>
             {result.rewarded ? (
               <>
-                <strong>Score {result.score}/100 → {result.amount} COGN</strong>
+                <strong>
+                  Score {result.score}/100 → {result.amount} {net.isCelo ? net.payoutSymbol : "COGN"}
+                </strong>
                 <div>
                   {result.answerVerified
                     ? "Respuesta verificada objetivamente"
@@ -337,46 +516,49 @@ export default function App() {
       <section className="panel">
         <h2>2 · Vesting: nadie puede hacer dump</h2>
         <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Categoría</th>
-              <th>Total</th>
-              <th>Desbloqueado</th>
-              <th>Reclamable</th>
-              <th>Cliff</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {schedules.map(({ id, s, vested, releasable }) => {
-              const cliffEnd = new Date((Number(s.start) + Number(s.cliff)) * 1000);
-              return (
-                <tr key={id}>
-                  <td>{s.category}</td>
-                  <td>{fmt(s.total, 0)}</td>
-                  <td>
-                    {fmt(vested, 0)} <span className="muted">({((Number(vested) / Number(s.total)) * 100).toFixed(1)}%)</span>
-                  </td>
-                  <td>{fmt(releasable, 0)}</td>
-                  <td>{cliffEnd.toLocaleDateString("es-ES")}</td>
-                  <td>
-                    <button disabled={releasable === 0n || !account} onClick={() => claim(id)}>
-                      Reclamar
-                    </button>
+          <table>
+            <thead>
+              <tr>
+                <th>Categoría</th>
+                <th>Total</th>
+                <th>Desbloqueado</th>
+                <th>Reclamable</th>
+                <th>Cliff</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {schedules.map(({ id, s, vested, releasable }) => {
+                const cliffEnd = new Date((Number(s.start) + Number(s.cliff)) * 1000);
+                return (
+                  <tr key={id}>
+                    <td>{s.category}</td>
+                    <td>{fmt(s.total, 0)}</td>
+                    <td>
+                      {fmt(vested, 0)}{" "}
+                      <span className="muted">({((Number(vested) / Number(s.total)) * 100).toFixed(1)}%)</span>
+                    </td>
+                    <td>{fmt(releasable, 0)}</td>
+                    <td>{cliffEnd.toLocaleDateString("es-ES")}</td>
+                    <td>
+                      <button disabled={releasable === 0n || !account} onClick={() => claim(id)}>
+                        Reclamar
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {schedules.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    {net.tokenAddress
+                      ? "Cargando calendarios on-chain…"
+                      : `Calendarios pendientes de despliegue en ${net.label}.`}
                   </td>
                 </tr>
-              );
-            })}
-            {schedules.length === 0 && (
-              <tr>
-                <td colSpan={6} className="muted">
-                  Cargando calendarios on-chain…
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -388,22 +570,37 @@ export default function App() {
               <span className="mono">{short(log.args[0])}</span>
               <span>{fmt(log.args[1], 2)} COGN</span>
               <span className="mono cid">{log.args[2].slice(0, 22)}…</span>
-              <a href={`${EXPLORER}/tx/${log.transactionHash}`} target="_blank" rel="noreferrer">
+              <a href={`${explorer}/tx/${log.transactionHash}`} target="_blank" rel="noreferrer">
                 tx ↗
               </a>
             </li>
           ))}
-          {rewards.length === 0 && <li className="muted">Todavía no hay recompensas en los últimos bloques.</li>}
+          {rewards.length === 0 && (
+            <li className="muted">
+              {net.tokenAddress
+                ? "Todavía no hay recompensas en los últimos bloques."
+                : `Desplegá en ${net.label} para registrar recibos on-chain.`}
+            </li>
+          )}
         </ul>
       </section>
 
       <footer>
-        <a href={`${EXPLORER}/address/${TOKEN_ADDRESS}`} target="_blank" rel="noreferrer">
-          Token {short(TOKEN_ADDRESS)} ↗
-        </a>
-        <a href={`${EXPLORER}/address/${VESTING_ADDRESS}`} target="_blank" rel="noreferrer">
-          Vesting {short(VESTING_ADDRESS)} ↗
-        </a>
+        {net.tokenAddress && (
+          <a href={`${explorer}/address/${net.tokenAddress}`} target="_blank" rel="noreferrer">
+            Token {short(net.tokenAddress)} ↗
+          </a>
+        )}
+        {net.vestingAddress && (
+          <a href={`${explorer}/address/${net.vestingAddress}`} target="_blank" rel="noreferrer">
+            Vesting {short(net.vestingAddress)} ↗
+          </a>
+        )}
+        {net.selfRegistryAddress && (
+          <a href={`${explorer}/address/${net.selfRegistryAddress}`} target="_blank" rel="noreferrer">
+            Self ERC-8004 {short(net.selfRegistryAddress)} ↗
+          </a>
+        )}
       </footer>
     </div>
   );

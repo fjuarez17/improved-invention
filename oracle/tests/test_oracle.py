@@ -388,3 +388,64 @@ def test_claim_payload_endpoint_returns_signable_typed_data(client):
         )
         == USER.address
     )
+
+
+def test_celo_presets_are_defined_without_changing_monad_default():
+    assert main.NETWORK == "monadTestnet"
+    assert main.CHAIN_ID == 10143
+    assert main.NETWORK_PRESETS["celoSepolia"]["chainId"] == 11142220
+    assert main.NETWORK_PRESETS["celo"]["chainId"] == 42220
+    assert main.NETWORK_PRESETS["celo"]["selfRegistry"] == "0xaC3DF9ABf80d0F5c020C06B04Cced27763355944"
+
+
+def test_celo_distributor_mode_requires_agent_id_and_routes_to_distribute_reward(
+    monkeypatch, client, chain
+):
+    distributed = []
+
+    class FakeDistributorFunctions:
+        def oracleAddress(self):
+            return FakeCall(OTHER.address)
+
+        def rewardedReasoning(self, _key):
+            return FakeCall(False)
+
+        def distributeReward(self, user, agent_id, amount, cid):
+            distributed.append((user, agent_id, amount, cid))
+            return FakeCall(None)
+
+    monkeypatch.setattr(
+        main, "distributor", type("D", (), {"functions": FakeDistributorFunctions()})()
+    )
+    monkeypatch.setattr(main, "PAYOUT_DECIMALS", 6)
+
+    # Missing agentId -> 400
+    missing = client.post(
+        "/evaluate",
+        json={
+            "user": USER.address,
+            "reasoning": GOOD_TRACE,
+            "nonce": 21,
+            "signature": sign(USER, GOOD_TRACE, 21),
+        },
+    )
+    assert missing.status_code == 400
+
+    # With agentId -> calls distributor.distributeReward with 6-decimal amount
+    ok = client.post(
+        "/evaluate",
+        json={
+            "user": USER.address,
+            "reasoning": GOOD_TRACE,
+            "nonce": 22,
+            "signature": sign(USER, GOOD_TRACE, 22),
+            "agentId": 9822,
+        },
+    )
+    assert ok.status_code == 200
+    assert ok.json()["rewarded"] is True
+    assert len(distributed) == 1
+    assert distributed[0][0] == USER.address
+    assert distributed[0][1] == 9822
+    assert distributed[0][2] > 0
+

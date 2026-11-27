@@ -5,6 +5,8 @@
     "compile": "hardhat compile",
     "test": "hardhat test",
     "deploy:monad": "hardhat run scripts/deploy.js --network monadTestnet",
+    "deploy:celo:sepolia": "hardhat run scripts/deployCelo.js --network celoSepolia",
+    "deploy:celo": "hardhat run scripts/deployCelo.js --network celo",
     "oracle": "cd oracle && .venv/bin/uvicorn app.main:app --port 8787",
     "web": "npm --prefix web run dev"
   },
