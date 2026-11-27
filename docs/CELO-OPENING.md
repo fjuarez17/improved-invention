@@ -42,7 +42,8 @@ Luego copiar `oracle/celo.env.example` a `oracle/oracle.env`, completar las dire
 
 ## 4. Checklist obligatorio para submitir antes del 7/12 (09:00 GMT)
 
-- [ ] **Inscribirse en Loops House** (`loops.house/agents-open-for-business`) para recibir el **`ATTRIBUTION_TAG`** antes de enviar cualquier tx en Celo Mainnet (una tx sin tag nunca se puede acreditar después).
+- [x] **Inscribirse en Loops House** (`loops.house/agents-open-for-business`) — tag asignado: **`celo_22457cbb8899`** (codificado automáticamente como sufijo **ERC-8021** en el oráculo: `0x63656c6f5f323234353763626238383939110080218021802180218021802180218021`).
+- [ ] **Cargar la wallet del agente en Loops House** (en el modal *Celo · Add wallet*) y mantener siempre la misma wallet durante toda la hackathon.
 - [ ] **Registrar el agente en ERC-8004 + Self Agent ID** en Celo Mainnet desde la wallet del agente.
 - [ ] **Desplegar en Celo Mainnet** (`npm run deploy:celo`) — solo Celo Mainnet puntúa.
 - [ ] **Track Stablecoin Corridors:** ejecutar al menos **1 conversión etiquetada USD₮ → wARS en Textile FX** dentro del flujo real y pagar **wARS a un usuario independiente fuera del equipo** (wallet no fondeada por vos).

@@ -449,3 +449,11 @@ def test_celo_distributor_mode_requires_agent_id_and_routes_to_distribute_reward
     assert distributed[0][1] == 9822
     assert distributed[0][2] > 0
 
+
+def test_erc8021_data_suffix_matches_celo_sdk_exact_bytes():
+    # Verified byte-for-byte against @celo/attribution-tags toDataSuffix('celo_22457cbb8899')
+    expected = "63656c6f5f323234353763626238383939110080218021802180218021802180218021"
+    assert main.erc8021_data_suffix("celo_22457cbb8899") == expected
+    assert main.erc8021_data_suffix(f"0x{expected}") == expected
+    assert main.erc8021_data_suffix("") == ""
+

@@ -79,8 +79,22 @@ VESTING_ADDRESS = os.environ.get("VESTING_ADDRESS", "0xe5b63EE0BF037a0535E7f13a4
 CELO_DISTRIBUTOR_ADDRESS = os.environ.get("CELO_DISTRIBUTOR_ADDRESS", "").strip()
 SELF_REGISTRY_ADDRESS = os.environ.get("SELF_REGISTRY_ADDRESS") or _PRESET["selfRegistry"]
 PAYOUT_DECIMALS = int(os.environ.get("PAYOUT_DECIMALS", "18"))
-# Loops House / Celo hackathon attribution tag (hex suffix appended to tx calldata on Celo mainnet).
-ATTRIBUTION_TAG = os.environ.get("ATTRIBUTION_TAG", "").strip().removeprefix("0x")
+# Loops House / Celo hackathon ERC-8021 attribution code (e.g. "celo_22457cbb8899").
+ATTRIBUTION_TAG = os.environ.get("ATTRIBUTION_TAG", "").strip()
+ERC8021_MARKER = "8021" * 8
+
+
+def erc8021_data_suffix(code: str) -> str:
+    """Encodes a Celo attribution code as an ERC-8021 Schema 0 calldata suffix (hex, no 0x)."""
+    cleaned = code.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("0x") and cleaned.lower().endswith(ERC8021_MARKER):
+        return cleaned[2:].lower()
+    raw = cleaned.encode("utf-8")
+    if len(raw) > 255:
+        raise ValueError("attribution tag exceeds 255 bytes")
+    return f"{raw.hex()}{len(raw):02x}00{ERC8021_MARKER}"
 RPC_URL = os.environ.get("RPC_URL") or os.environ.get("MONAD_RPC_URL") or _PRESET["rpcUrl"]
 EXPLORER = os.environ.get("EXPLORER_URL") or _PRESET["explorer"]
 CHAIN_ID = int(os.environ.get("CHAIN_ID", str(_PRESET["chainId"])))
@@ -414,8 +428,9 @@ def evaluate(body: Evaluation):
                 "chainId": CHAIN_ID,
             }
         )
-        if ATTRIBUTION_TAG and isinstance(tx.get("data"), str):
-            tx["data"] = f"{tx['data']}{ATTRIBUTION_TAG}"
+        suffix = erc8021_data_suffix(ATTRIBUTION_TAG)
+        if suffix and isinstance(tx.get("data"), str):
+            tx["data"] = f"{tx['data']}{suffix}"
         signed = account.sign_transaction(tx)
         # Charged as soon as it is broadcast: a late confirmation must not escape the budget.
         last_reward_at[user] = time.time()
