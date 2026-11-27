@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -34,6 +35,9 @@ from .pinning import gateway_url, pin_json_document
 
 CELO_MAINNET_CHAIN_ID = 42220
 CELO_RPC_URL = os.environ.get("CELO_RPC_URL", "https://forno.celo.org")
+CELO_X402_FACILITATOR_URL = os.environ.get(
+    "CELO_X402_FACILITATOR_URL", "https://api.x402.celo.org"
+).rstrip("/")
 CELO_AGENT_WALLET = os.environ.get(
     "CELO_AGENT_WALLET", "0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554"
 )
@@ -49,7 +53,6 @@ MIN_ENDORSEMENTS = int(os.environ.get("CELO_MIN_ENDORSEMENTS", "1"))
 CELO_VERIFY_ONCHAIN = os.environ.get("CELO_VERIFY_ONCHAIN", "false").lower() == "true"
 EPOCH_SALT = os.environ.get("HUMANSIGNAL_EPOCH_SALT", "humansignal-celo-epoch-salt-v1")
 ERC8021_MARKER = "8021" * 8
-TRANSFER_TOPIC = Web3.keccak(text="Transfer(address,address,uint256)").hex()
 
 SELF_REGISTRY_ABI = [
     {"name": "ownerOf", "type": "function", "stateMutability": "view", "inputs": [{"name": "agentId", "type": "uint256"}], "outputs": [{"type": "address"}]},
@@ -143,31 +146,38 @@ def _verify_self_agent_onchain(agent_id: int, expected_wallet: str | None = None
         return False, f"on-chain Self verification failed: {exc}", None
 
 
-def _verify_usdt_x402_payment_onchain(tx_hash: str) -> tuple[bool, str]:
-    """Verifies an actual Celo Mainnet USDt Transfer to CELO_AGENT_WALLET when enabled."""
+def _settle_x402_via_facilitator(payment_header: str, payment_requirements: dict) -> tuple[bool, str, str | None]:
+    """Verifies and settles an x402 payment through Celo's native facilitator (api.x402.celo.org).
+
+    Per Celo DevRel guidance, the Self Agent ID track requires at least one payment settled
+    through api.x402.celo.org with the `builder-code` extension so attribution is preserved.
+    """
     if not CELO_VERIFY_ONCHAIN:
-        return True, ""
-    if not tx_hash.startswith("0x") or len(tx_hash) != 66:
-        return False, "X-Payment must be a valid 0x transaction hash on Celo Mainnet"
+        return True, "", payment_header
     try:
-        w3 = Web3(Web3.HTTPProvider(CELO_RPC_URL))
-        receipt = w3.eth.get_transaction_receipt(tx_hash)
-        if not receipt or receipt.status != 1:
-            return False, "Celo payment transaction not confirmed or failed"
-        min_atomic = int(round(X402_PRICE_USDT * 1_000_000))
-        target_wallet = CELO_AGENT_WALLET.lower()
-        for log in receipt.logs:
-            if log.address.lower() != CELO_USDT.lower():
-                continue
-            if not log.topics or log.topics[0].hex().lower() != TRANSFER_TOPIC.lower():
-                continue
-            to_addr = "0x" + log.topics[2].hex()[-40:]
-            amount = int(log.data.hex(), 16)
-            if to_addr.lower() == target_wallet and amount >= min_atomic:
-                return True, ""
-        return False, "no qualifying USDt Transfer to agent wallet found in tx receipt"
+        try:
+            payment_payload = json.loads(payment_header)
+        except ValueError:
+            payment_payload = payment_header
+        body = {
+            "x402Version": 2,
+            "paymentPayload": payment_payload,
+            "paymentRequirements": payment_requirements,
+        }
+        verify_res = httpx.post(f"{CELO_X402_FACILITATOR_URL}/verify", json=body, timeout=20.0)
+        verify_res.raise_for_status()
+        verify_data = verify_res.json()
+        if not verify_data.get("isValid"):
+            return False, f"facilitator rejected payment: {verify_data.get('invalidReason', 'unknown')}", None
+
+        settle_res = httpx.post(f"{CELO_X402_FACILITATOR_URL}/settle", json=body, timeout=30.0)
+        settle_res.raise_for_status()
+        settle_data = settle_res.json()
+        if not settle_data.get("success", True):
+            return False, f"facilitator settle failed: {settle_data.get('errorReason', 'unknown')}", None
+        return True, "", settle_data.get("transaction") or settle_data.get("txHash")
     except Exception as exc:
-        return False, f"on-chain USDt verification failed: {exc}"
+        return False, f"x402 facilitator ({CELO_X402_FACILITATOR_URL}) error: {exc}", None
 
 
 def _save_narrative_state() -> None:
@@ -497,28 +507,43 @@ def x402_pay_on_query(
     x_self_agent_id: str | None = Header(default=None, alias="X-Self-Agent-Id"),
     x_payment: str | None = Header(default=None, alias="X-Payment"),
 ):
-    """Pay-on-Query x402 endpoint: credits ONLY the signals actually returned in this query."""
+    """Pay-on-Query x402 v2 endpoint using Celo's native facilitator (api.x402.celo.org)."""
+    erc8021_suffix = encode_erc8021(CELO_ATTRIBUTION_TAG)
     payment_requirements = {
-        "x402Version": 1,
+        "x402Version": 2,
         "scheme": "exact",
-        "network": "celo",
-        "chainId": CELO_MAINNET_CHAIN_ID,
+        "network": f"eip155:{CELO_MAINNET_CHAIN_ID}",
+        "facilitatorUrl": CELO_X402_FACILITATOR_URL,
         "asset": CELO_USDT,
-        "assetSymbol": "USDT",
-        "amountAtomic": str(int(round(X402_PRICE_USDT * 1_000_000))),
+        "amount": str(int(round(X402_PRICE_USDT * 1_000_000))),
         "priceUsdt": X402_PRICE_USDT,
         "payTo": CELO_AGENT_WALLET,
+        "extra": {
+            "name": "Tether USD",
+            "version": "1",
+            "assetTransferMethod": "eip3009",
+        },
+        "extensions": {
+            "builder-code": {
+                "info": {
+                    "code": CELO_ATTRIBUTION_TAG,
+                    "dataSuffix": erc8021_suffix,
+                }
+            }
+        },
         "selfAgentIdRequired": True,
         "selfRegistry": CELO_SELF_REGISTRY,
         "attributionTag": CELO_ATTRIBUTION_TAG,
-        "erc8021Suffix": encode_erc8021(CELO_ATTRIBUTION_TAG),
+        "erc8021Suffix": erc8021_suffix,
     }
 
     if not x_self_agent_id or not x_self_agent_id.strip().isdigit():
         return JSONResponse(
             {
                 "error": "Self Agent ID (X-Self-Agent-Id) and x402 USDt payment required",
+                "x402Version": 2,
                 "accepts": [payment_requirements],
+                "extensions": payment_requirements["extensions"],
             },
             status_code=402,
         )
@@ -526,7 +551,9 @@ def x402_pay_on_query(
         return JSONResponse(
             {
                 "error": "x402 USDt payment proof (X-Payment) required",
+                "x402Version": 2,
                 "accepts": [payment_requirements],
+                "extensions": payment_requirements["extensions"],
             },
             status_code=402,
         )
@@ -540,7 +567,7 @@ def x402_pay_on_query(
     if payment_key in used_x402_payments:
         return JSONResponse({"error": "x402 payment already consumed (replay rejected)"}, status_code=409)
 
-    ok_pay, pay_err = _verify_usdt_x402_payment_onchain(payment_key)
+    ok_pay, pay_err, settlement_tx = _settle_x402_via_facilitator(payment_key, payment_requirements)
     if not ok_pay:
         return JSONResponse({"error": pay_err}, status_code=402)
 
@@ -585,6 +612,8 @@ def x402_pay_on_query(
     ]
     return {
         "paidUsdt": X402_PRICE_USDT,
+        "facilitatorUrl": CELO_X402_FACILITATOR_URL,
+        "settlementTransaction": settlement_tx,
         "buyerAgentId": buyer_agent_id,
         "attributionTag": CELO_ATTRIBUTION_TAG,
         "signals": public_signals,

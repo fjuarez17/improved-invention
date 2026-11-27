@@ -138,12 +138,27 @@ def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(ce
     assert ch2.status_code == 200
     assert ch2.json()["status"] == "CHALLENGED"
 
-    # 4. Unpaid query -> HTTP 402 with Celo USDT + Self Agent ID + ERC-8021 tag
+    # 4. Unpaid query -> HTTP 402 v2 with Celo facilitator + builder-code extension + USDT
     unpaid = celo_client.get("/celo/signals/query?topic=tarifas")
     assert unpaid.status_code == 402
     req = unpaid.json()["accepts"][0]
+    assert req["x402Version"] == 2
+    assert req["network"] == "eip155:42220"
+    assert req["facilitatorUrl"] == "https://api.x402.celo.org"
     assert req["asset"] == "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e"
-    assert req["attributionTag"] == "celo_22457cbb8899"
+    assert req["extensions"]["builder-code"]["info"]["code"] == "celo_22457cbb8899"
+    assert req["extensions"]["builder-code"]["info"]["dataSuffix"].endswith(
+        "80218021802180218021802180218021"
+    )
+
+    # Verify single sendTagged helper appends ERC-8021 to approve and swap calldata
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    from celoTaggedTx import append_erc8021_suffix
+
+    tagged_approve = append_erc8021_suffix("0x095ea7b300000000", "celo_22457cbb8899")
+    assert tagged_approve.endswith("80218021802180218021802180218021")
+    # Idempotent: calling twice does not duplicate suffix
+    assert append_erc8021_suffix(tagged_approve, "celo_22457cbb8899") == tagged_approve
 
     # 5. Paid Pay-on-Query for topic=tarifas returns ONLY cid1 (never challenged cid2)
     paid = celo_client.get(
