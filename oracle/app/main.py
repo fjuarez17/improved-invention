@@ -79,6 +79,8 @@ VESTING_ADDRESS = os.environ.get("VESTING_ADDRESS", "0xe5b63EE0BF037a0535E7f13a4
 CELO_DISTRIBUTOR_ADDRESS = os.environ.get("CELO_DISTRIBUTOR_ADDRESS", "").strip()
 SELF_REGISTRY_ADDRESS = os.environ.get("SELF_REGISTRY_ADDRESS") or _PRESET["selfRegistry"]
 PAYOUT_DECIMALS = int(os.environ.get("PAYOUT_DECIMALS", "18"))
+# Loops House / Celo hackathon attribution tag (hex suffix appended to tx calldata on Celo mainnet).
+ATTRIBUTION_TAG = os.environ.get("ATTRIBUTION_TAG", "").strip().removeprefix("0x")
 RPC_URL = os.environ.get("RPC_URL") or os.environ.get("MONAD_RPC_URL") or _PRESET["rpcUrl"]
 EXPLORER = os.environ.get("EXPLORER_URL") or _PRESET["explorer"]
 CHAIN_ID = int(os.environ.get("CHAIN_ID", str(_PRESET["chainId"])))
@@ -412,6 +414,8 @@ def evaluate(body: Evaluation):
                 "chainId": CHAIN_ID,
             }
         )
+        if ATTRIBUTION_TAG and isinstance(tx.get("data"), str):
+            tx["data"] = f"{tx['data']}{ATTRIBUTION_TAG}"
         signed = account.sign_transaction(tx)
         # Charged as soon as it is broadcast: a late confirmation must not escape the budget.
         last_reward_at[user] = time.time()

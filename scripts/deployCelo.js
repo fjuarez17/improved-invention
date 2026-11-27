@@ -9,10 +9,19 @@ const SELF_REGISTRIES = {
   11142220: "0x043DaCac8b0771DD5b444bCC88f2f8BBDBEdd379", // Celo Sepolia
 };
 
-// Default Celo Mainnet USDT (Tether native on Celo) — override with PAYOUT_TOKEN_ADDRESS
-// for wARS (Ripio), cUSD, or leave empty on testnet to settle in the deployed $COGN token.
+// Official Celo Mainnet stablecoins & Textile FX rail (Agents Open for Business).
+const CELO_MAINNET_ADDRESSES = {
+  usdt: "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", // 6 decimals
+  wARS: "0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D", // 18 decimals (Ripio wFIAT)
+  wBRL: "0xD76f5Faf6888e24D9F04Bf92a0c8B921FE4390e0", // 18 decimals
+  wMXN: "0x337E7456B420bD3481e7FA61fA9850343d610d34", // 18 decimals
+  wCOP: "0x8a1D45e102e886510e891d2Ec656a708991e2D76", // 18 decimals
+  textileReactor: "0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3",
+};
+
+// Default to wARS on Celo Mainnet (or override with PAYOUT_TOKEN_ADDRESS for USD₮ / $COGN).
 const DEFAULT_STABLECOINS = {
-  42220: "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", // USDT on Celo Mainnet
+  42220: CELO_MAINNET_ADDRESSES.wARS,
 };
 
 function wallets(deployer) {

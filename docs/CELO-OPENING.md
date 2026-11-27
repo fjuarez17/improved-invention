@@ -20,9 +20,13 @@ Este documento describe la arquitectura **separada para Celo**, diseñada sin mo
    - Verifica on-chain `ownerOf(agentId) == user`, `hasHumanProof(agentId)` e `isProofFresh(agentId)`.
    - Aplica cooldown y tope acumulado por **`humanNullifier`** (no por wallet): un mismo humano con múltiples wallets no puede farmear recompensas.
 
-2. **Track Stablecoin Corridors (Textile FX / Ripio wARS / USDT):**
+2. **Track Stablecoin Corridors (Textile FX / Ripio wARS / USD₮):**
    - `CeloCognitiveDistributor` distribuye desde una tesorería ERC-20 prefondeada (`fund()`), haciendo imposible la insolvencia.
-   - Acepta cualquier ERC-20 como `PAYOUT_TOKEN_ADDRESS`: en Celo Mainnet apunta por defecto a **USDT nativo (`0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e`)** y puede apuntar a **wARS (Ripio)**, **cUSD** o al propio **$COGN en Celo**.
+   - Direcciones oficiales en Celo Mainnet (`42220`):
+     - **USD₮ (6 dec):** `0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e`
+     - **wARS Ripio (18 dec):** `0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D`
+     - **Textile LimitOrderReactor:** `0xa9AA0a64769cBed4d3B1Ceb4Df01CdE915C235b3`
+     - **Ripio On-Ramp AR:** `https://ramp.ripio.com/?country=AR&chain=42220&token=WARS&amount=10000&address=0x...`
 
 ## 3. Cómo desplegar en Celo
 
@@ -30,15 +34,17 @@ Este documento describe la arquitectura **separada para Celo**, diseñada sin mo
 # 1. Testnet (Celo Sepolia, chainId 11142220)
 PRIVATE_KEY=0x... npm run deploy:celo:sepolia
 
-# 2. Mainnet (Celo, chainId 42220) con stablecoin (ej. USDT o wARS)
-PRIVATE_KEY=0x... PAYOUT_TOKEN_ADDRESS=0x... npm run deploy:celo
+# 2. Mainnet (Celo, chainId 42220) — por defecto usa wARS (Ripio); sobreescribir con PAYOUT_TOKEN_ADDRESS
+PRIVATE_KEY=0x... npm run deploy:celo
 ```
 
-Luego copiar `oracle/celo.env.example` a `oracle/oracle.env`, completar las direcciones de `deployments/celo.json`, activar `PINATA_JWT` y levantar el oráculo dedicado para Celo.
+Luego copiar `oracle/celo.env.example` a `oracle/oracle.env`, completar las direcciones de `deployments/celo.json`, pegar el **`ATTRIBUTION_TAG`** de Loops House (obligatorio antes de la primera tx en mainnet), activar `PINATA_JWT` y levantar el oráculo dedicado para Celo.
 
-## 4. Checklist para submitir antes del 7/12
+## 4. Checklist obligatorio para submitir antes del 7/12 (09:00 GMT)
 
-- [ ] Registrar el agente de CalchAI en **ERC-8004 / Self Agent ID** en Celo Mainnet.
-- [ ] Desplegar `CeloCognitiveDistributor` en Celo Mainnet (`npm run deploy:celo`) y fondear tesorería con USDT o wARS.
-- [ ] Configurar `PINATA_JWT` en el oráculo de Celo para que `cidPinned: true` sea verificable en IPFS.
-- [ ] Ejecutar transacciones reales etiquetadas on-chain en Celo Mainnet y cargar la submission en `loops.house/agents-open-for-business`.
+- [ ] **Inscribirse en Loops House** (`loops.house/agents-open-for-business`) para recibir el **`ATTRIBUTION_TAG`** antes de enviar cualquier tx en Celo Mainnet (una tx sin tag nunca se puede acreditar después).
+- [ ] **Registrar el agente en ERC-8004 + Self Agent ID** en Celo Mainnet desde la wallet del agente.
+- [ ] **Desplegar en Celo Mainnet** (`npm run deploy:celo`) — solo Celo Mainnet puntúa.
+- [ ] **Track Stablecoin Corridors:** ejecutar al menos **1 conversión etiquetada USD₮ → wARS en Textile FX** dentro del flujo real y pagar **wARS a un usuario independiente fuera del equipo** (wallet no fondeada por vos).
+- [ ] **Track Self Agent ID:** exponer el servicio con cobro/acceso gated por **Self Agent ID + x402** y registrar la dirección `PayTo` del vendedor x402 en Loops House.
+- [ ] **Caso real con usuario nombrado:** definir 1 usuario o institución concreta (ej. estudiantes/docentes evaluando trazas de razonamiento en Argentina) y llegar al **AskBots review del viernes 4/12** con el repo público listo.
