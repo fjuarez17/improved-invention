@@ -53,8 +53,11 @@ Luego copiar `oracle/celo.env.example` a `oracle/oracle.env`, completar las dire
 ## 4. Checklist obligatorio para submitir antes del 7/12 (09:00 GMT)
 
 - [x] **Inscribirse en Loops House** (`loops.house/agents-open-for-business`) — tag asignado: **`celo_22457cbb8899`** (codificado automáticamente como sufijo **ERC-8021** en el oráculo: `0x63656c6f5f323234353763626238383939110080218021802180218021802180218021`).
-- [ ] **Cargar la wallet del agente en Loops House** (en el modal *Celo · Add wallet*) y mantener siempre la misma wallet durante toda la hackathon.
-- [ ] **Registrar el agente en ERC-8004 + Self Agent ID** en Celo Mainnet desde la wallet del agente.
+- [x] **Cargar la wallet del agente en Loops House**: `0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554`.
+- [x] **Registrar el agente en ERC-8004** (`scripts/registerErc8004.py`): **agentId `10233`** en el Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`. Ambas tx llevan el sufijo ERC-8021 de `celo_22457cbb8899`:
+  - `register`: [0x9a291b79…f60b](https://celoscan.io/tx/0x9a291b7933f0a21bf5e04728c81b6d2fa631b7d729d3077a5afd309e08b3f60b)
+  - `setAgentURI`: [0xd5fa139b…dc79](https://celoscan.io/tx/0xd5fa139b5f6f28066869d955d12d5238d0701228d4e50959fbf58cfd55e3dc79)
+- [ ] **Registrar el Self Agent ID** con pasaporte real (lo tiene que hacer el fundador).
 - [ ] **Desplegar en Celo Mainnet** (`npm run deploy:celo`) — solo Celo Mainnet puntúa.
 - [ ] **Track Stablecoin Corridors:** ejecutar al menos **1 conversión etiquetada USD₮ → wARS en Textile FX** dentro del flujo real y pagar **wARS a un usuario independiente fuera del equipo** (wallet no fondeada por vos).
 - [ ] **Track Self Agent ID:** exponer el servicio con cobro/acceso gated por **Self Agent ID + x402** y registrar la dirección `PayTo` del vendedor x402 en Loops House.

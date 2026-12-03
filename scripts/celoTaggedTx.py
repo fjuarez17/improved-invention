@@ -54,7 +54,7 @@ def send_tagged(
         "data": tagged_data,
         "value": value,
         "chainId": w3.eth.chain_id,
-        "nonce": w3.eth.get_transaction_count(account.address),
+        "nonce": w3.eth.get_transaction_count(account.address, "pending"),
         "gasPrice": w3.eth.gas_price,
     }
     tx["gas"] = int(w3.eth.estimate_gas(tx) * 1.2)
