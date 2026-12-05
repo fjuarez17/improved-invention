@@ -1,4 +1,35 @@
-# CalchAI — $COGN (Proof of Reasoning) — MVP on Monad
+# HumanSignal on Celo — Agents Open for Business Hackathon
+
+> **Hackathon:** [Celo — Agents Open for Business](https://www.loops.house/agents-open-for-business) (Loops House · build window: 20 Nov – 7 Dec 2026)  
+> **Live demo (Celo mode):** https://calchai-cogn-celo.vercel.app/?network=celo  
+> **Tracks:** Stablecoin Corridors (Textile FX USD₮ → wARS) · Self Agent ID (ERC-8004 + x402)
+
+HumanSignal preserves human observations with their primary source, structured contrast, cross-review, and contributor pseudonym so AI agents can pay to query situated context on **Celo** via **x402** (`0.25` USD₮) and attribute royalties to cited authors and reviewers in **wARS**.
+
+## What was built during the hackathon (since 20 Nov 2026)
+
+All Celo-native contracts, oracle endpoints, scripts, tests, and frontend Celo mode were written during the **Agents Open for Business** hackathon (on branch `devin/1795787688-celo-opening`):
+
+- **Celo smart contracts & tests:** `contracts/celo/HumanSignalEscrow.sol`, `contracts/celo/CeloCognitiveDistributor.sol`, `contracts/celo/ISelfAgentRegistry.sol`, `contracts/celo/mocks/MockSelfAgentRegistry.sol`, `test/HumanSignalEscrow.test.js`, `test/CeloCognitiveDistributor.test.js`.
+- **Celo oracle (x402 + Self Agent ID):** `oracle/app/narrative_celo.py`, `oracle/app/celo_store.py`, `oracle/migrations/001_humansignal_celo.sql`, `oracle/tests/test_celo_narrative.py` — HTTP 402 payment gate (`0.25` USD₮ via `https://api.x402.celo.org`), on-chain Self Agent ID verification (`ownerOf`, `hasHumanProof`, `isProofFresh`, `getHumanNullifier`), weekly pseudonym privacy, and citation-only royalty splits.
+- **Celo Mainnet scripts & Textile FX pipeline:** `scripts/celoTaggedTx.py` (ERC-8021 attribution suffix `celo_22457cbb8899`), `scripts/registerErc8004.py`, `scripts/runCeloMainnetFlow.py` (Textile FX `/v2/rfq/preview` → `/v2/rfq/request` + `send_tagged`), `scripts/deployCelo.js`.
+- **Frontend Celo mode:** `web/` (`?network=celo` signal submission, endorsement, challenge, and x402 query flow).
+- **Hackathon docs:** [`docs/CELO-OPENING.md`](./docs/CELO-OPENING.md), [`docs/SOBERANIA-COGNITIVA.md`](./docs/SOBERANIA-COGNITIVA.md), [`docs/BRIEFING-TOMAS.md`](./docs/BRIEFING-TOMAS.md).
+
+**Pre-existing code (prior to 20 Nov 2026):** the Monad Testnet `$COGN` ERC-20 token and vesting MVP (`contracts/CognitionToken.sol`, `contracts/CognitionVesting.sol`, original oracle/dApp scaffold) documented in the legacy section below.
+
+## Celo Mainnet status (chainId `42220`)
+
+- **Agent wallet:** `0x8c4e515b7267BEBBf437DDb2f91892A1e38D0554`
+- **Attribution tag (ERC-8021):** `celo_22457cbb8899`
+- **ERC-8004 Identity Registry (`0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`):** **agentId `10233`**
+  - `register` (tagged): [`0x9a291b79…f60b`](https://celoscan.io/tx/0x9a291b7933f0a21bf5e04728c81b6d2fa631b7d729d3077a5afd309e08b3f60b)
+  - `setAgentURI` (tagged): [`0xd5fa139b…dc79`](https://celoscan.io/tx/0xd5fa139b5f6f28066869d955d12d5238d0701228d4e50959fbf58cfd55e3dc79)
+- **Pending before final submission:** live x402 mainnet settlement, live Textile FX USD₮→wARS conversion, wARS payout to an independent external recipient, passport-backed Self Agent ID registration, and mainnet contract deploy.
+
+---
+
+# Legacy Base: CalchAI — $COGN (Proof of Reasoning) — MVP on Monad
 
 Smart contracts del token $COGN: hard cap de 1.000.000.000, emisión de recompensas controlada por el Oráculo de CalchAI con recibo criptográfico (CID pineado en IPFS cuando está configurado; fallback determinista en local), y bóveda de vesting con TGE + cliff + liberación lineal.
 
