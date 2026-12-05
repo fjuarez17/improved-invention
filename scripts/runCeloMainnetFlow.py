@@ -28,7 +28,7 @@ from celoTaggedTx import DEFAULT_ATTRIBUTION_TAG, append_erc8021_suffix, send_ta
 
 CELO_RPC = os.environ.get("CELO_RPC_URL", "https://forno.celo.org")
 FACILITATOR_URL = os.environ.get("CELO_X402_FACILITATOR_URL", "https://api.x402.celo.org").rstrip("/")
-TEXTILE_API_URL = os.environ.get("TEXTILE_API_URL", "https://api.textile.finance").rstrip("/")
+TEXTILE_API_URL = os.environ.get("TEXTILE_API_URL", "https://api.textilecredit.com").rstrip("/")
 
 USDT_ADDRESS = Web3.to_checksum_address("0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e")
 WARS_ADDRESS = Web3.to_checksum_address("0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D")
@@ -140,8 +140,50 @@ def build_x402_usdt_eip3009_payload(account: Account, pay_to: str, amount_atomic
     return payment_payload, payment_requirements
 
 
-def request_textile_rfq(taker: str, sell_amount_atomic: int, api_url: str = TEXTILE_API_URL) -> dict:
-    """Requests a USDt -> wARS RFQ quote from Textile FX (`/v2/rfq/request`) on Celo Mainnet."""
+def sign_textile_taker_proof(account: Account, chain_id: int = 42220) -> dict:
+    """Signs Textile FX EIP-712 TakerControl proof-of-control (no API key required)."""
+    nonce_hex = "0x" + secrets.token_hex(32)
+    issued_at_ms = int(time.time() * 1000)
+    typed_data = {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+            ],
+            "TakerControl": [
+                {"name": "taker", "type": "address"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "nonce", "type": "bytes32"},
+                {"name": "issuedAt", "type": "uint256"},
+            ],
+        },
+        "primaryType": "TakerControl",
+        "domain": {
+            "name": "Textile Taker Control",
+            "version": "1",
+            "chainId": chain_id,
+        },
+        "message": {
+            "taker": Web3.to_checksum_address(account.address),
+            "chainId": chain_id,
+            "nonce": bytes.fromhex(nonce_hex[2:]),
+            "issuedAt": issued_at_ms,
+        },
+    }
+    signed = account.sign_message(encode_typed_data(full_message=typed_data))
+    sig_hex = signed.signature.hex()
+    if not sig_hex.startswith("0x"):
+        sig_hex = "0x" + sig_hex
+    return {"nonce": nonce_hex, "issuedAt": issued_at_ms, "signature": sig_hex}
+
+
+def request_textile_rfq(
+    account: Account,
+    sell_amount_atomic: int,
+    api_url: str = TEXTILE_API_URL,
+) -> dict:
+    """Requests a firm USDt -> wARS RFQ quote from Textile FX (`/v2/rfq/request`) on Celo Mainnet."""
     headers = {"Content-Type": "application/json"}
     api_key = os.environ.get("TEXTILE_API_KEY", "").strip()
     if api_key:
@@ -151,17 +193,34 @@ def request_textile_rfq(taker: str, sell_amount_atomic: int, api_url: str = TEXT
         "sellToken": USDT_ADDRESS,
         "buyToken": WARS_ADDRESS,
         "sellAmount": str(sell_amount_atomic),
-        "taker": Web3.to_checksum_address(taker),
+        "taker": Web3.to_checksum_address(account.address),
+        "takerProof": sign_textile_taker_proof(account, chain_id=42220),
     }
-    res = httpx.post(f"{api_url}/v2/rfq/request", json=body, headers=headers, timeout=25.0)
+    res = httpx.post(f"{api_url}/v2/rfq/request", json=body, headers=headers, timeout=75.0)
+    res.raise_for_status()
+    payload = res.json()
+    return payload.get("data", payload)
+
+
+def submit_textile_rfq_hash(rfq_id: str, tx_hash: str, claim_token: str | None, api_url: str = TEXTILE_API_URL) -> dict:
+    """Reports the on-chain swap tx hash back to Textile FX (`/v2/rfq/{id}/submit`)."""
+    headers = {"Content-Type": "application/json"}
+    if claim_token:
+        headers["X-Rfq-Claim"] = claim_token
+    res = httpx.post(
+        f"{api_url}/v2/rfq/{rfq_id}/submit",
+        json={"txHash": tx_hash},
+        headers=headers,
+        timeout=25.0,
+    )
     res.raise_for_status()
     return res.json()
 
 
 def prepare_textile_tagged_txs(rfq_response: dict, fallback_approve_data: str, tag: str = DEFAULT_ATTRIBUTION_TAG) -> dict:
-    """Extracts `transactions.approve` + `transactions.swap` from Textile RFQ and tags BOTH with ERC-8021."""
+    """Extracts `transactions.approval`/`approve` + `transactions.swap` from Textile RFQ and tags BOTH with ERC-8021."""
     txs = rfq_response.get("transactions") or {}
-    approve_tx = txs.get("approve") or {"to": USDT_ADDRESS, "data": fallback_approve_data, "value": 0}
+    approve_tx = txs.get("approval") or txs.get("approve") or {"to": USDT_ADDRESS, "data": fallback_approve_data, "value": 0}
     swap_tx = txs.get("swap") or {}
     if not swap_tx.get("to") or not swap_tx.get("data"):
         raise ValueError("Textile RFQ response missing `transactions.swap` (`to` / `data`)")
@@ -239,9 +298,14 @@ def main() -> None:
         raise SystemExit(1)
 
     # 3. Live x402 verify + settle via api.x402.celo.org
+    x402_headers = {}
+    x402_api_key = os.environ.get("X402_API_KEY", "").strip()
+    if x402_api_key:
+        x402_headers["X-API-Key"] = x402_api_key
     verify_res = httpx.post(
         f"{FACILITATOR_URL}/verify",
         json={"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": payment_requirements},
+        headers=x402_headers,
         timeout=30.0,
     ).json()
     report["x402Verify"] = verify_res
@@ -249,31 +313,42 @@ def main() -> None:
         settle_res = httpx.post(
             f"{FACILITATOR_URL}/settle",
             json={"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": payment_requirements},
+            headers=x402_headers,
             timeout=45.0,
         ).json()
         report["x402Settle"] = settle_res
 
     # 4. Tagged approve + Textile FX `/v2/rfq/request` -> `transactions.swap` via single `send_tagged()`
     if usdt_bal >= args.swap_usdt:
-        rfq_quote = request_textile_rfq(account.address, int(round(args.swap_usdt * 1e6)))
-        tagged_bundle = prepare_textile_tagged_txs(rfq_quote, approve_calldata, tag=DEFAULT_ATTRIBUTION_TAG)
-        report["textileRfqId"] = rfq_quote.get("quoteId") or rfq_quote.get("id")
-        report["taggedApproveTx"] = send_tagged(
-            w3=w3,
-            account=account,
-            to=tagged_bundle["approve"]["to"],
-            data=tagged_bundle["approve"]["data"],
-            value=tagged_bundle["approve"]["value"],
-            tag=DEFAULT_ATTRIBUTION_TAG,
-        )
-        report["taggedTextileSwapTx"] = send_tagged(
-            w3=w3,
-            account=account,
-            to=tagged_bundle["swap"]["to"],
-            data=tagged_bundle["swap"]["data"],
-            value=tagged_bundle["swap"]["value"],
-            tag=DEFAULT_ATTRIBUTION_TAG,
-        )
+        rfq_quote = request_textile_rfq(account, int(round(args.swap_usdt * 1e6)))
+        rfq_id = rfq_quote.get("rfqId") or rfq_quote.get("quoteId") or rfq_quote.get("id")
+        claim_token = rfq_quote.get("claimToken")
+        report["textileRfqId"] = rfq_id
+        report["textileRfqStatus"] = rfq_quote.get("status")
+        if rfq_quote.get("status") != "no_quote":
+            tagged_bundle = prepare_textile_tagged_txs(rfq_quote, approve_calldata, tag=DEFAULT_ATTRIBUTION_TAG)
+            report["taggedApproveTx"] = send_tagged(
+                w3=w3,
+                account=account,
+                to=tagged_bundle["approve"]["to"],
+                data=tagged_bundle["approve"]["data"],
+                value=tagged_bundle["approve"]["value"],
+                tag=DEFAULT_ATTRIBUTION_TAG,
+            )
+            swap_tx_hash = send_tagged(
+                w3=w3,
+                account=account,
+                to=tagged_bundle["swap"]["to"],
+                data=tagged_bundle["swap"]["data"],
+                value=tagged_bundle["swap"]["value"],
+                tag=DEFAULT_ATTRIBUTION_TAG,
+            )
+            report["taggedTextileSwapTx"] = swap_tx_hash
+            if rfq_id:
+                try:
+                    report["textileSubmit"] = submit_textile_rfq_hash(rfq_id, swap_tx_hash, claim_token)
+                except Exception as exc:
+                    report["textileSubmitWarning"] = str(exc)
 
     print(json.dumps(report, indent=2))
 

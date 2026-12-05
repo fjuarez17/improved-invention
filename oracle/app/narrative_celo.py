@@ -166,13 +166,22 @@ def _settle_x402_via_facilitator(payment_header: str, payment_requirements: dict
             "paymentPayload": payment_payload,
             "paymentRequirements": payment_requirements,
         }
-        verify_res = httpx.post(f"{CELO_X402_FACILITATOR_URL}/verify", json=body, timeout=20.0)
+        headers = {}
+        x402_api_key = os.environ.get("X402_API_KEY", "").strip()
+        if x402_api_key:
+            headers["X-API-Key"] = x402_api_key
+
+        verify_res = httpx.post(
+            f"{CELO_X402_FACILITATOR_URL}/verify", json=body, headers=headers, timeout=20.0
+        )
         verify_res.raise_for_status()
         verify_data = verify_res.json()
         if not verify_data.get("isValid"):
             return False, f"facilitator rejected payment: {verify_data.get('invalidReason', 'unknown')}", None
 
-        settle_res = httpx.post(f"{CELO_X402_FACILITATOR_URL}/settle", json=body, timeout=30.0)
+        settle_res = httpx.post(
+            f"{CELO_X402_FACILITATOR_URL}/settle", json=body, headers=headers, timeout=30.0
+        )
         settle_res.raise_for_status()
         settle_data = settle_res.json()
         if not settle_data.get("success", True):
