@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from web3 import Web3
 
 from .celo_store import CeloStateStore
@@ -249,11 +249,19 @@ def _relevance_score(signal: dict, query_text: str) -> float:
     return len(q_tokens & s_tokens) / len(q_tokens)
 
 
-def _eligible_signals(topic: str | None = None, region: str | None = None) -> list[dict]:
+def _eligible_signals(
+    topic: str | None = None,
+    region: str | None = None,
+    usage: str | None = "consultation",
+) -> list[dict]:
     scored: list[tuple[float, dict]] = []
     for n in narratives.values():
         if n["status"] not in ("ELIGIBLE", "MONETIZED"):
             continue
+        if usage is not None:
+            perms = n.get("permissions") or {"consultation": True, "training": False, "redistribution": False}
+            if not perms.get(usage, False):
+                continue
         if region and region.lower() not in n["region"].lower():
             continue
         score = _relevance_score(n, topic) if topic else 1.0
@@ -264,19 +272,37 @@ def _eligible_signals(topic: str | None = None, region: str | None = None) -> li
     return [item for _, item in scored]
 
 
+class SignalPermissions(BaseModel):
+    consultation: bool = True
+    training: bool = False
+    redistribution: bool = False
+
+
 class SignalSubmission(BaseModel):
     user: str
     agentId: int
     humanNullifier: str
     consentConfirmed: bool
-    signalType: Literal["direct_observation", "source_contrast", "hypothesis"] = "source_contrast"
+    signalType: Literal[
+        "direct_observation", "source_contrast", "hypothesis", "interpretive_criterion"
+    ] = "source_contrast"
     topic: str = "general"
     region: str = "AR"
     claimSummary: str
     claimUrl: str
     primarySourceUrl: str
+    evidenceRefs: list[str] = Field(default_factory=list)
     omissionOrContrast: str
+    confidence: Literal["low", "medium", "high"] = "medium"
+    permissions: SignalPermissions = Field(default_factory=SignalPermissions)
     verdictType: Literal["contradiction", "omission", "corroborated"] = "omission"
+
+
+class SignalPermissionsUpdate(BaseModel):
+    user: str
+    agentId: int
+    humanNullifier: str
+    permissions: SignalPermissions
 
 
 class SignalEndorsement(BaseModel):
@@ -367,9 +393,13 @@ def submit_signal(body: SignalSubmission):
     epoch_id = current_epoch_id()
     author_comm = epoch_commitment(resolved_nullifier, epoch_id)
 
+    clean_evidence_refs = [u.strip() for u in body.evidenceRefs if _valid_http_url(u)]
+    perms_dict = body.permissions.model_dump()
+
     # Privacy guarantee: raw humanNullifier is NEVER included in the public IPFS document.
     ipfs_document = {
         "protocol": "HumanSignal-Celo-v1",
+        "version": 1,
         "signalType": body.signalType,
         "topic": body.topic.strip(),
         "region": body.region.strip(),
@@ -378,6 +408,9 @@ def submit_signal(body: SignalSubmission):
         "claimSummary": body.claimSummary.strip(),
         "claimUrl": body.claimUrl.strip(),
         "primarySourceUrl": body.primarySourceUrl.strip(),
+        "evidenceRefs": clean_evidence_refs,
+        "confidence": body.confidence,
+        "permissions": perms_dict,
         "content": body.omissionOrContrast.strip(),
     }
     cid, pinned = pin_json_document(ipfs_document)
@@ -386,6 +419,7 @@ def submit_signal(body: SignalSubmission):
 
     record = {
         "cid": cid,
+        "version": 1,
         "cidPinned": pinned,
         "cidUrl": gateway_url(cid, pinned),
         "signalType": body.signalType,
@@ -399,6 +433,9 @@ def submit_signal(body: SignalSubmission):
         "claimSummary": body.claimSummary.strip(),
         "claimUrl": body.claimUrl.strip(),
         "primarySourceUrl": body.primarySourceUrl.strip(),
+        "evidenceRefs": clean_evidence_refs,
+        "confidence": body.confidence,
+        "permissions": perms_dict,
         "omissionOrContrast": body.omissionOrContrast.strip(),
         "endorserNullifiers": [],
         "challenges": [],
@@ -507,11 +544,39 @@ def challenge_signal(cid: str, body: SignalChallenge):
     return {"challenged": True, "cid": cid, "status": record["status"]}
 
 
+@router.post("/signals/{cid}/permissions")
+def update_signal_permissions(cid: str, body: SignalPermissionsUpdate):
+    """Updates or revokes usage permissions for future queries (does not erase prior deliveries)."""
+    record = narratives.get(cid)
+    if not record:
+        return JSONResponse({"error": "signal CID not found"}, status_code=404)
+    if not Web3.is_address(body.user):
+        return JSONResponse({"error": "invalid wallet address"}, status_code=400)
+    ok_self, self_err, onchain_nullifier = _verify_self_agent_onchain(body.agentId, body.user)
+    if not ok_self:
+        return JSONResponse({"error": self_err}, status_code=403)
+    resolved_nullifier = onchain_nullifier or body.humanNullifier.strip()
+    if resolved_nullifier != record["authorNullifier"]:
+        return JSONResponse({"error": "only the original rights holder can update permissions"}, status_code=403)
+
+    record["permissions"] = body.permissions.model_dump()
+    record["version"] = int(record.get("version", 1)) + 1
+    _save_narrative_state()
+    return {
+        "updated": True,
+        "cid": cid,
+        "version": record["version"],
+        "permissions": record["permissions"],
+        "revocationScope": "future_queries_only",
+    }
+
+
 @router.get("/narratives/feed")
 @router.get("/signals/query")
 def x402_pay_on_query(
     topic: str | None = Query(default=None),
     region: str | None = Query(default=None),
+    usage: Literal["consultation", "training", "redistribution"] = Query(default="consultation"),
     x_self_agent_id: str | None = Header(default=None, alias="X-Self-Agent-Id"),
     x_payment: str | None = Header(default=None, alias="X-Payment"),
 ):
@@ -575,11 +640,23 @@ def x402_pay_on_query(
     if payment_key in used_x402_payments:
         return JSONResponse({"error": "x402 payment already consumed (replay rejected)"}, status_code=409)
 
+    selected = _eligible_signals(topic=topic, region=region, usage=usage)
+    if not selected:
+        any_matching = _eligible_signals(topic=topic, region=region, usage=None)
+        if any_matching:
+            return JSONResponse(
+                {
+                    "error": f"usage '{usage}' not permitted by signal rights holders",
+                    "usage": usage,
+                    "matchingSignals": len(any_matching),
+                },
+                status_code=403,
+            )
+
     ok_pay, pay_err, settlement_tx = _settle_x402_via_facilitator(payment_key, payment_requirements)
     if not ok_pay:
         return JSONResponse({"error": pay_err}, status_code=402)
 
-    selected = _eligible_signals(topic=topic, region=region)
     used_x402_payments.add(payment_key)
     dividend_pool["totalRevenueUsdt"] = round(dividend_pool["totalRevenueUsdt"] + X402_PRICE_USDT, 6)
     dividend_pool["x402Purchases"] += 1
@@ -602,6 +679,7 @@ def x402_pay_on_query(
     public_signals = [
         {
             "cid": s["cid"],
+            "version": s.get("version", 1),
             "cidPinned": s["cidPinned"],
             "cidUrl": s["cidUrl"],
             "signalType": s["signalType"],
@@ -612,6 +690,9 @@ def x402_pay_on_query(
             "claimSummary": s["claimSummary"],
             "claimUrl": s["claimUrl"],
             "primarySourceUrl": s["primarySourceUrl"],
+            "evidenceRefs": s.get("evidenceRefs", []),
+            "confidence": s.get("confidence", "medium"),
+            "permissions": s.get("permissions", {"consultation": True, "training": False, "redistribution": False}),
             "content": s["omissionOrContrast"],
             "uniqueHumanVerifiers": 1 + len(s["endorserNullifiers"]),
             "queryCitations": s["queryCitations"],
@@ -620,6 +701,7 @@ def x402_pay_on_query(
     ]
     return {
         "paidUsdt": X402_PRICE_USDT,
+        "usage": usage,
         "facilitatorUrl": CELO_X402_FACILITATOR_URL,
         "settlementTransaction": settlement_tx,
         "buyerAgentId": buyer_agent_id,

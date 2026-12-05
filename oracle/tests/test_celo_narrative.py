@@ -244,3 +244,82 @@ def test_pay_on_query_credits_only_selected_signals_and_challenged_earns_zero(ce
     assert div["claimableHumans"] == 2
     assert div["totalClaimableUsdt"] == 0.25
     assert div["settlementCorridor"]["toToken"]["decimals"] == 18
+
+
+def test_hku_permissions_reject_training_and_support_author_revocation(celo_client):
+    payload = _valid_signal(topic="narrativas", summary_suffix="HKU")
+    payload["signalType"] = "interpretive_criterion"
+    payload["confidence"] = "high"
+    payload["evidenceRefs"] = ["https://universoconsultora.com.ar/delfos"]
+    payload["permissions"] = {"consultation": True, "training": False, "redistribution": False}
+    payload["omissionOrContrast"] = (
+        "La expresión en el hilo es irónica según el uso regional rioplatense y el contexto de la conversación."
+    )
+    sub = celo_client.post("/celo/signals/submit", json=payload)
+    assert sub.status_code == 200
+    cid = sub.json()["cid"]
+
+    end = celo_client.post(
+        f"/celo/signals/{cid}/endorse",
+        json={
+            "user": BOB.address,
+            "agentId": 201,
+            "humanNullifier": "nullifier-human-bob",
+            "consentConfirmed": True,
+            "verificationNote": "Coincido con la lectura irónica en contexto.",
+        },
+    )
+    assert end.status_code == 200
+
+    # Agent requesting training is rejected with 403 and does NOT consume the x402 payment
+    denied = celo_client.get(
+        "/celo/signals/query?topic=narrativas&usage=training",
+        headers={"X-Self-Agent-Id": "9822", "X-Payment": "0xtxhash-hku-0001"},
+    )
+    assert denied.status_code == 403
+    assert "training" in denied.json()["error"]
+
+    # Same x402 payment succeeds for authorized consultation
+    allowed = celo_client.get(
+        "/celo/signals/query?topic=narrativas&usage=consultation",
+        headers={"X-Self-Agent-Id": "9822", "X-Payment": "0xtxhash-hku-0001"},
+    )
+    assert allowed.status_code == 200
+    sig = allowed.json()["signals"][0]
+    assert sig["signalType"] == "interpretive_criterion"
+    assert sig["confidence"] == "high"
+    assert sig["version"] == 1
+    assert sig["permissions"]["training"] is False
+
+    # Non-author cannot revoke permissions
+    bad_rev = celo_client.post(
+        f"/celo/signals/{cid}/permissions",
+        json={
+            "user": BOB.address,
+            "agentId": 201,
+            "humanNullifier": "nullifier-human-bob",
+            "permissions": {"consultation": False, "training": False, "redistribution": False},
+        },
+    )
+    assert bad_rev.status_code == 403
+
+    # Author revokes future consultation -> version bumps to 2 and blocks subsequent queries
+    rev = celo_client.post(
+        f"/celo/signals/{cid}/permissions",
+        json={
+            "user": ALICE.address,
+            "agentId": 101,
+            "humanNullifier": "nullifier-human-alice",
+            "permissions": {"consultation": False, "training": False, "redistribution": False},
+        },
+    )
+    assert rev.status_code == 200
+    assert rev.json()["version"] == 2
+    assert rev.json()["revocationScope"] == "future_queries_only"
+
+    blocked_after = celo_client.get(
+        "/celo/signals/query?topic=narrativas&usage=consultation",
+        headers={"X-Self-Agent-Id": "9822", "X-Payment": "0xtxhash-hku-0002"},
+    )
+    assert blocked_after.status_code == 403
+

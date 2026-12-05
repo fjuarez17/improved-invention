@@ -81,6 +81,9 @@ export default function App() {
   const [claimUrl, setClaimUrl] = useState("");
   const [primarySourceUrl, setPrimarySourceUrl] = useState("");
   const [omissionOrContrast, setOmissionOrContrast] = useState("");
+  const [allowConsultation, setAllowConsultation] = useState(true);
+  const [allowTraining, setAllowTraining] = useState(false);
+  const [allowRedistribution, setAllowRedistribution] = useState(false);
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [narrativeResult, setNarrativeResult] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -202,6 +205,11 @@ export default function App() {
           claimUrl,
           primarySourceUrl,
           omissionOrContrast,
+          permissions: {
+            consultation: allowConsultation,
+            training: allowTraining,
+            redistribution: allowRedistribution,
+          },
         }),
       });
       const data = await res.json();
@@ -416,6 +424,7 @@ export default function App() {
             <select value={signalType} onChange={(e) => setSignalType(e.target.value)}>
               <option value="direct_observation">Observación directa (lo constaté en persona)</option>
               <option value="source_contrast">Dato con fuente oficial / contraste documental</option>
+              <option value="interpretive_criterion">Criterio interpretativo (regla o lectura experta)</option>
               <option value="hypothesis">Análisis / opinión (marcado como no fáctico)</option>
             </select>
             <input
@@ -465,6 +474,32 @@ export default function App() {
               antes de publicar en IPFS.
             </div>
           )}
+          <div className="form-grid">
+            <label className="consent-box">
+              <input
+                type="checkbox"
+                checked={allowConsultation}
+                onChange={(e) => setAllowConsultation(e.target.checked)}
+              />
+              <span>Permitir consulta paga por agentes (x402)</span>
+            </label>
+            <label className="consent-box">
+              <input
+                type="checkbox"
+                checked={allowTraining}
+                onChange={(e) => setAllowTraining(e.target.checked)}
+              />
+              <span>Permitir uso para entrenamiento de IA</span>
+            </label>
+            <label className="consent-box">
+              <input
+                type="checkbox"
+                checked={allowRedistribution}
+                onChange={(e) => setAllowRedistribution(e.target.checked)}
+              />
+              <span>Permitir redistribución</span>
+            </label>
+          </div>
           <label className="consent-box">
             <input
               type="checkbox"
