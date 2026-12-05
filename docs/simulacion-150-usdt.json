@@ -1,0 +1,99 @@
+{
+  "mode": "SIMULATION_WITH_LIVE_TEXTILE_PREVIEW",
+  "disclaimer": "No mainnet funds moved. Textile FX quote and facilitator status are live read-only queries; oracle queries and splits are local functional simulation.",
+  "timestampUtc": "2026-12-05T06:13:18.246997+00:00",
+  "celoMainnetContext": {
+    "chainId": 42220,
+    "erc8004AgentId": 10233,
+    "attributionTag": "celo_22457cbb8899",
+    "erc8021Suffix": "0x63656c6f5f323234353763626238383939110080218021802180218021802180218021",
+    "facilitatorSupportsUsdt": true,
+    "facilitatorSupportsWars": true
+  },
+  "liveTextileFxPreview": {
+    "sellToken": "USDT",
+    "buyToken": "wARS",
+    "sellAmountUsdt": 1.5,
+    "buyAmountWars": 2629.7856,
+    "impliedRateWarsPerUsdt": 1753.1904,
+    "takerFeeUsdt": 0.000299,
+    "rfqMinimumUsdt": 1.0
+  },
+  "functionalFlowAudit": {
+    "hkuCid": "bafyef6f7e9058f6235c3d17cee0be1fc39bf9d8917dce21a6",
+    "signalType": "interpretive_criterion",
+    "initialPermissions": {
+      "consultation": true,
+      "training": false,
+      "redistribution": false
+    },
+    "trainingRequestHttpStatus": 403,
+    "paidConsultationsCount": 6,
+    "totalRevenueUsdt": 1.5,
+    "queries": [
+      {
+        "queryIndex": 1,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 1
+      },
+      {
+        "queryIndex": 2,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 2
+      },
+      {
+        "queryIndex": 3,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 3
+      },
+      {
+        "queryIndex": 4,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 4
+      },
+      {
+        "queryIndex": 5,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 5
+      },
+      {
+        "queryIndex": 6,
+        "paidUsdt": 0.25,
+        "usage": "consultation",
+        "creditedRecipients": 2,
+        "citationsOnSignal": 6
+      }
+    ],
+    "revocationVersion": 2,
+    "revocationScope": "future_queries_only",
+    "postRevocationHttpStatus": 403
+  },
+  "economicsComparison": {
+    "currentDemoSplit_100pctContributors": {
+      "expertUsdt": 0.75,
+      "reviewerUsdt": 0.75,
+      "expertWarsAtLiveRate": 1314.8928,
+      "reviewerWarsAtLiveRate": 1314.8928,
+      "platformMarginUsdt": 0.0,
+      "auditNote": "Demuestra reparto puro, pero no deja margen operativo para sostener infraestructura."
+    },
+    "recommendedB2BSplit_80_20": {
+      "expertUsdt": 0.6,
+      "reviewerUsdt": 0.6,
+      "platformOpsUsdt": 0.3,
+      "expertWarsAtLiveRate": 1051.9143,
+      "reviewerWarsAtLiveRate": 1051.9143,
+      "auditNote": "80% a titulares (40% autor + 40% revisor) y 20% a operacion/gas/facilitador; viable junto a abono B2B."
+    }
+  }
+}
