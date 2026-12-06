@@ -557,3 +557,104 @@ footer a {
 footer a:hover {
   text-decoration: underline;
 }
+
+/* MetaMask & USDt funding card */
+.wallet-card {
+  background: var(--celo-surface);
+  border: 1.5px solid var(--celo-onyx);
+  border-radius: 16px;
+  padding: 18px 20px;
+  margin-bottom: 22px;
+  box-shadow: 4px 4px 0 var(--celo-yellow);
+}
+
+.wallet-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.wallet-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--celo-forest);
+}
+
+.wallet-title {
+  margin: 4px 0 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.wallet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.wallet-step {
+  background: var(--celo-gypsum);
+  border: 1px solid var(--celo-border);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wallet-step-num {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--celo-onyx);
+}
+
+.wallet-step-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--celo-ink-soft);
+  word-break: break-word;
+}
+
+.wallet-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.secondary-btn,
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--celo-border-strong);
+  background: var(--celo-surface);
+  color: var(--celo-onyx);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.secondary-btn:hover,
+.link-btn:hover {
+  background: var(--celo-yellow);
+}
+
+.wallet-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--celo-forest-bg);
+  color: var(--celo-forest);
+  font-size: 13px;
+  font-weight: 600;
+}

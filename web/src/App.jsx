@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Contract, JsonRpcProvider, formatEther } from "ethers";
+import { BrowserProvider, Contract, JsonRpcProvider, formatEther, formatUnits, parseUnits } from "ethers";
 import {
   CELO_CORRIDOR,
   CELO_DISTRIBUTOR_ABI,
@@ -69,6 +69,9 @@ export default function App() {
   );
 
   const [account, setAccount] = useState(null);
+  const [walletBalances, setWalletBalances] = useState(null);
+  const [walletNote, setWalletNote] = useState(null);
+  const [fundingBusy, setFundingBusy] = useState(false);
   const [celoVault, setCeloVault] = useState(null);
   const [dividends, setDividends] = useState(null);
   const [showX402, setShowX402] = useState(false);
@@ -165,16 +168,109 @@ export default function App() {
     }
   }
 
+  const loadWalletBalances = useCallback(async (addr) => {
+    if (!addr) {
+      setWalletBalances(null);
+      return;
+    }
+    try {
+      const celoProvider = new JsonRpcProvider(NETWORKS.celo.rpcUrls[0]);
+      const erc20Abi = ["function balanceOf(address) view returns (uint256)"];
+      const usdtContract = new Contract(CELO_CORRIDOR.usdt, erc20Abi, celoProvider);
+      const warsContract = new Contract(CELO_CORRIDOR.wARS, erc20Abi, celoProvider);
+      const [celoBal, usdtBal, warsBal] = await Promise.all([
+        celoProvider.getBalance(addr),
+        usdtContract.balanceOf(addr),
+        warsContract.balanceOf(addr),
+      ]);
+      setWalletBalances({
+        celo: Number(formatEther(celoBal)).toFixed(4),
+        usdt: Number(formatUnits(usdtBal, 6)).toFixed(2),
+        wars: Number(formatEther(warsBal)).toFixed(2),
+      });
+    } catch {
+      setWalletBalances(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (account) loadWalletBalances(account);
+  }, [account, loadWalletBalances]);
+
+  async function addTokenToMetaMask(symbol, address, decimals) {
+    if (!window.ethereum) {
+      setError("Necesitás MetaMask o una wallet EVM instalada para agregar el token.");
+      return;
+    }
+    setError(null);
+    setWalletNote(null);
+    try {
+      await switchWalletChain(NETWORKS.celo);
+      await window.ethereum.request({
+        method: "wallet_watchAsset",
+        params: {
+          type: "ERC20",
+          options: { address, symbol, decimals },
+        },
+      });
+      setWalletNote(`Token ${symbol} agregado en MetaMask (Celo Mainnet).`);
+    } catch (e) {
+      setError(`No se pudo agregar ${symbol}: ${e.message}`);
+    }
+  }
+
+  async function copyText(label, value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setWalletNote(`${label} copiado: ${value}`);
+    } catch {
+      setWalletNote(`${label}: ${value}`);
+    }
+  }
+
+  async function sendUsdtToAgent(amountStr = "1.50") {
+    if (!window.ethereum) {
+      setError("Necesitás MetaMask para enviar USD₮ en Celo Mainnet.");
+      return;
+    }
+    setFundingBusy(true);
+    setError(null);
+    setWalletNote(null);
+    try {
+      await switchWalletChain(NETWORKS.celo);
+      const provider = new BrowserProvider(window.ethereum);
+      const signer = await provider.getSigner();
+      const addr = await signer.getAddress();
+      setAccount(addr);
+      const usdt = new Contract(
+        CELO_CORRIDOR.usdt,
+        ["function transfer(address to, uint256 value) returns (bool)"],
+        signer
+      );
+      const tx = await usdt.transfer(CELO_CORRIDOR.agentWallet, parseUnits(amountStr, 6));
+      setWalletNote(`Transferencia de ${amountStr} USD₮ enviada (${short(tx.hash)}). Esperando confirmación…`);
+      await tx.wait();
+      setWalletNote(`Confirmado: ${amountStr} USD₮ acreditados en la wallet del agente (${short(tx.hash)}).`);
+      loadWalletBalances(addr);
+    } catch (e) {
+      setError(`No se pudo enviar ${amountStr} USD₮: ${e.shortMessage || e.message}`);
+    } finally {
+      setFundingBusy(false);
+    }
+  }
+
   async function connect() {
     if (!window.ethereum) {
       setError("Necesitás MetaMask, Rabby o una wallet EVM compatible con Celo.");
       return;
     }
     setError(null);
+    setWalletNote(null);
     try {
       await switchWalletChain(net);
       const [addr] = await window.ethereum.request({ method: "eth_requestAccounts" });
       setAccount(addr);
+      loadWalletBalances(addr);
     } catch (e) {
       setError(`No se pudo conectar la wallet: ${e.message}`);
     }
@@ -342,6 +438,107 @@ export default function App() {
           </span>
           <span className="kpi-sub">HumanSignalEscrow.sol (wARS 18 dec)</span>
         </div>
+      </section>
+
+      <section className="wallet-card" aria-label="Conexión MetaMask y fondeo USD₮ en Celo Mainnet">
+        <div className="wallet-card-head">
+          <div>
+            <div className="wallet-kicker">METAMASK · CELO MAINNET (42220)</div>
+            <h2 className="wallet-title">Conectar tu wallet y conseguir el USD₮ de prueba</h2>
+          </div>
+          <button type="button" className="primary" onClick={connect}>
+            {account ? `Conectada: ${short(account)}` : "Conectar MetaMask a Celo"}
+          </button>
+        </div>
+
+        <div className="wallet-grid">
+          <div className="wallet-step">
+            <div className="wallet-step-num">1. Red y tokens en MetaMask</div>
+            <p className="wallet-step-desc">
+              {account && walletBalances
+                ? `Saldo en Celo Mainnet: ${walletBalances.celo} CELO · ${walletBalances.usdt} USD₮ · ${walletBalances.wars} wARS`
+                : "Conectá MetaMask para configurar Celo Mainnet automáticamente y ver tus saldos."}
+            </p>
+            <div className="wallet-btn-row">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => addTokenToMetaMask("USD₮", CELO_CORRIDOR.usdt, 6)}
+              >
+                + Agregar USD₮
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => addTokenToMetaMask("wARS", CELO_CORRIDOR.wARS, 18)}
+              >
+                + Agregar wARS
+              </button>
+            </div>
+          </div>
+
+          <div className="wallet-step">
+            <div className="wallet-step-num">2. Conseguir el dólar (USD₮) en Celo</div>
+            <p className="wallet-step-desc">
+              Usá el faucet oficial del hackatón o cargá en pesos por Ripio. Textile FX requiere mínimo{" "}
+              <strong>1,00 USD₮</strong> (ideal <strong>1,50 USD₮</strong>).
+            </p>
+            <div className="wallet-btn-row">
+              <a
+                className="link-btn"
+                href="https://app.faucetdrops.io/faucet/celo-agentic-hackathons-usdt-c654"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Faucet USD₮ (código QXO4ND) ↗
+              </a>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => copyText("Código faucet USD₮", "QXO4ND")}
+              >
+                Copiar QXO4ND
+              </button>
+              <a
+                className="link-btn"
+                href="https://app.faucetdrops.io/faucet/celo-agentic-hackathons-celo-3585"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Faucet CELO (PM2M4C) ↗
+              </a>
+              <a className="link-btn" href={CELO_CORRIDOR.ripioRampUrl} target="_blank" rel="noreferrer">
+                Ripio On-Ramp AR ↗
+              </a>
+            </div>
+          </div>
+
+          <div className="wallet-step">
+            <div className="wallet-step-num">3. Fondear la wallet del agente para probar</div>
+            <p className="wallet-step-desc">
+              Destino: <span className="mono">{CELO_CORRIDOR.agentWallet}</span>
+            </p>
+            <div className="wallet-btn-row">
+              <button
+                type="button"
+                className="primary"
+                disabled={fundingBusy}
+                onClick={() => sendUsdtToAgent("1.50")}
+              >
+                {fundingBusy ? "Enviando…" : "Enviar 1,50 USD₮ al agente"}
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => copyText("Wallet del agente", CELO_CORRIDOR.agentWallet)}
+              >
+                Copiar dirección
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {walletNote && <div className="wallet-note">{walletNote}</div>}
       </section>
 
       <nav className="tabs" aria-label="Secciones de HumanSignal">
