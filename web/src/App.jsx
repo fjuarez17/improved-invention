@@ -259,9 +259,17 @@ export default function App() {
     }
   }
 
+  const metamaskDeepLink =
+    typeof window !== "undefined"
+      ? `https://link.metamask.io/dapp/${window.location.host}${window.location.pathname}${window.location.search}`
+      : "https://link.metamask.io/dapp/calchai-cogn-celo.vercel.app/?network=celo";
+  const hasInjectedWallet = typeof window !== "undefined" && Boolean(window.ethereum);
+
   async function connect() {
     if (!window.ethereum) {
-      setError("Necesitás MetaMask, Rabby o una wallet EVM compatible con Celo.");
+      setError(
+        "En celular, tocá «Abrir en MetaMask Mobile» para abrir esta página dentro del navegador de MetaMask y conectar tu wallet."
+      );
       return;
     }
     setError(null);
@@ -446,9 +454,17 @@ export default function App() {
             <div className="wallet-kicker">METAMASK · CELO MAINNET (42220)</div>
             <h2 className="wallet-title">Conectar tu wallet y conseguir el USD₮ de prueba</h2>
           </div>
-          <button type="button" className="primary" onClick={connect}>
-            {account ? `Conectada: ${short(account)}` : "Conectar MetaMask a Celo"}
-          </button>
+          <div className="wallet-btn-row">
+            {hasInjectedWallet ? (
+              <button type="button" className="primary" onClick={connect}>
+                {account ? `Conectada: ${short(account)}` : "Conectar MetaMask a Celo"}
+              </button>
+            ) : (
+              <a className="primary link-primary" href={metamaskDeepLink}>
+                Abrir en MetaMask Mobile ↗
+              </a>
+            )}
+          </div>
         </div>
 
         <div className="wallet-grid">

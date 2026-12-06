@@ -658,3 +658,4 @@ footer a:hover {
   font-size: 13px;
   font-weight: 600;
 }
+.link-primary { text-decoration: none; display: inline-flex; align-items: center; }
